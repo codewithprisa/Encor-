@@ -1,7 +1,6 @@
 import { useCallback, useRef, useState } from "react";
 import {
   ActivityIndicator,
-  Alert,
   Image,
   KeyboardAvoidingView,
   Platform,
@@ -16,6 +15,7 @@ import { SafeAreaView } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
 import { useFocusEffect, useRouter } from "expo-router";
 import { removeStorageItem } from "@/lib/tokenStorage";
+import { confirmDialog, showAlert } from "@/lib/alerts";
 import * as ImagePicker from "expo-image-picker";
 import { useFonts, PlayfairDisplay_700Bold } from "@expo-google-fonts/playfair-display";
 import { DMSans_400Regular, DMSans_500Medium } from "@expo-google-fonts/dm-sans";
@@ -119,6 +119,18 @@ export default function ProfileScreen() {
     );
   }
 
+  const performLogout = async () => {
+    try {
+      await removeStorageItem(TOKEN_KEY);
+      await removeStorageItem("encore_user");
+    } finally {
+      hasLoaded.current = false;
+      editingRef.current = false;
+      setUser(null);
+      router.replace(LOGIN_ROUTE as any);
+    }
+  };
+
   if (!user) {
     return (
       <SafeAreaView style={styles.safe}>
@@ -133,6 +145,14 @@ export default function ProfileScreen() {
             }}
           >
             <Text style={styles.editButtonText}>COBA LAGI</Text>
+          </Pressable>
+          <Pressable
+            style={[styles.logoutButton, { marginTop: 14, paddingHorizontal: 24, alignSelf: "center" }]}
+            onPress={performLogout}
+            accessibilityRole="button"
+          >
+            <Ionicons name="log-out-outline" size={18} color={COLORS.brown} />
+            <Text style={styles.logoutText}>KELUAR / LOGIN ULANG</Text>
           </Pressable>
         </View>
       </SafeAreaView>
@@ -173,7 +193,7 @@ export default function ProfileScreen() {
         setNewPhoto(result.assets[0].uri);
       }
     } catch {
-      Alert.alert("Gagal", "Tidak bisa membuka galeri.");
+      showAlert("Gagal", "Tidak bisa membuka galeri.");
     }
   };
 
@@ -181,31 +201,31 @@ export default function ProfileScreen() {
     const trimmedName = fullName.trim();
 
     if (trimmedName.length < MIN_NAME) {
-      Alert.alert("Nama tidak valid", `Nama lengkap minimal ${MIN_NAME} karakter.`);
+      showAlert("Nama tidak valid", `Nama lengkap minimal ${MIN_NAME} karakter.`);
       return;
     }
 
     if (passwordFilled) {
       if (!currentPassword) {
-        Alert.alert(
+        showAlert(
           "Kata sandi saat ini kosong",
           "Masukkan kata sandi saat ini untuk mengubah kata sandi."
         );
         return;
       }
       if (!newPassword) {
-        Alert.alert("Kata sandi baru kosong", "Masukkan kata sandi baru.");
+        showAlert("Kata sandi baru kosong", "Masukkan kata sandi baru.");
         return;
       }
       if (newPassword.length < MIN_PASSWORD) {
-        Alert.alert(
+        showAlert(
           "Kata sandi terlalu pendek",
           `Kata sandi baru minimal ${MIN_PASSWORD} karakter.`
         );
         return;
       }
       if (newPassword === currentPassword) {
-        Alert.alert(
+        showAlert(
           "Kata sandi sama",
           "Kata sandi baru harus berbeda dari kata sandi saat ini."
         );
@@ -240,32 +260,20 @@ export default function ProfileScreen() {
       editingRef.current = false;
       setIsEditing(false); // kunci lagi setelah simpan
 
-      Alert.alert("Berhasil", "Perubahan profil berhasil disimpan.");
+      showAlert("Berhasil", "Perubahan profil berhasil disimpan.");
     } catch (e: any) {
-      Alert.alert("Gagal menyimpan", e.message ?? "Terjadi kesalahan. Silakan coba lagi.");
+      showAlert("Gagal menyimpan", e.message ?? "Terjadi kesalahan. Silakan coba lagi.");
     } finally {
       setSaving(false);
     }
   };
 
   const handleLogout = () => {
-    Alert.alert("Keluar dari akun", "Yakin ingin keluar?", [
-      { text: "Batal", style: "cancel" },
-      {
-        text: "Keluar",
-        style: "destructive",
-        onPress: async () => {
-          try {
-            await removeStorageItem(TOKEN_KEY);
-            await removeStorageItem("encore_user");
-          } finally {
-            hasLoaded.current = false;
-            editingRef.current = false;
-            router.replace(LOGIN_ROUTE as any);
-          }
-        },
-      },
-    ]);
+    confirmDialog("Keluar dari akun", "Yakin ingin keluar?", performLogout, {
+      confirmText: "Keluar",
+      cancelText: "Batal",
+      destructive: true,
+    });
   };
 
   return (
@@ -526,7 +534,12 @@ export default function ProfileScreen() {
           ) : null}
 
           {/* Logout */}
-          <Pressable style={styles.logoutButton} onPress={handleLogout}>
+          <Pressable
+            style={({ pressed }) => [styles.logoutButton, pressed && { opacity: 0.8 }]}
+            onPress={handleLogout}
+            accessibilityRole="button"
+            accessibilityLabel="Keluar dari akun"
+          >
             <Ionicons name="log-out-outline" size={18} color={COLORS.brown} />
             <Text style={styles.logoutText}>KELUAR DARI AKUN</Text>
           </Pressable>

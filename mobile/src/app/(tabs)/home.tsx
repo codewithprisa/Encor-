@@ -1,11 +1,9 @@
 import { Ionicons } from "@expo/vector-icons";
 import { Stack, useFocusEffect, useLocalSearchParams, useRouter } from "expo-router";
 import { getStorageItem } from "@/lib/tokenStorage";
-import * as Sharing from "expo-sharing";
-import { useCallback, useEffect, useMemo, useRef, useState, type ComponentProps, type ReactElement } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ComponentProps } from "react";
 import {
   ActivityIndicator,
-  Alert,
   BackHandler,
   FlatList,
   Image,
@@ -22,9 +20,11 @@ import {
   useWindowDimensions,
 } from "react-native";
 import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
-import { captureRef } from "react-native-view-shot";
+import QRCode from "react-native-qrcode-svg";
 
 import { BASE_URL, TOKEN_KEY, api, imageUrl } from "@/lib/api";
+import { confirmDialog, showAlert } from "@/lib/alerts";
+import { saveTicketPdf } from "@/lib/ticketPdf";
 
 /* =====================================================================
  * TEMA (sama dengan halaman login)
@@ -704,10 +704,10 @@ export default function Home() {
       );
       // Setelah diterima, muncul tombol Simpan di notifikasi.
       if (accept) {
-        Alert.alert("Tiket diterima", "Ketuk tombol Simpan untuk menyimpan tiket sebagai foto.");
+        showAlert("Tiket diterima", "Ketuk tombol Simpan untuk menyimpan tiket sebagai PDF.");
       }
     } catch (e: any) {
-      Alert.alert("Gagal memproses", e?.message ?? "Coba lagi nanti.");
+      showAlert("Gagal memproses", e?.message ?? "Coba lagi nanti.");
       loadNotifs(); // status mungkin sudah berubah (dibatalkan pengirim, dsb.)
     }
   };
@@ -1220,15 +1220,13 @@ function NotificationPopup({
 
   // Konfirmasi dulu supaya tidak terketuk tidak sengaja.
   function confirmRespond(it: Notif, accept: boolean) {
-    Alert.alert(
+    confirmDialog(
       accept ? "Terima tiket ini?" : "Tolak tiket ini?",
       accept
         ? "Tiket akan masuk ke akunmu dan tidak bisa dikembalikan ke pengirim."
         : "Tiket akan tetap menjadi milik pengirim.",
-      [
-        { text: "Batal", style: "cancel" },
-        { text: accept ? "Terima" : "Tolak", style: accept ? "default" : "destructive", onPress: () => respond(it, accept) },
-      ]
+      () => respond(it, accept),
+      { confirmText: accept ? "Terima" : "Tolak", cancelText: "Batal", destructive: !accept }
     );
   }
 
@@ -2046,84 +2044,16 @@ function mapShotTicket(raw: any): ShotTicket {
   };
 }
 
-/* ---------- QR placeholder (sama dengan halaman Tiket) ---------- */
-
-function hashSeed(s: string) {
-  let h = 2166136261;
-  for (let i = 0; i < s.length; i++) {
-    h ^= s.charCodeAt(i);
-    h = Math.imul(h, 16777619);
-  }
-  return h >>> 0;
-}
-
-function rng(seed: number) {
-  return () => {
-    seed |= 0;
-    seed = (seed + 0x6d2b79f5) | 0;
-    let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
-}
-
-function buildQR(value: string, size = 25) {
-  const rand = rng(hashSeed(value));
-  const m: boolean[][] = Array.from({ length: size }, () => Array.from({ length: size }, () => rand() > 0.5));
-  const finder = (r0: number, c0: number) => {
-    for (let r = -1; r <= 7; r++) {
-      for (let c = -1; c <= 7; c++) {
-        const rr = r0 + r;
-        const cc = c0 + c;
-        if (rr < 0 || cc < 0 || rr >= size || cc >= size) continue;
-        const inside = r >= 0 && r <= 6 && c >= 0 && c <= 6;
-        if (!inside) {
-          m[rr][cc] = false;
-          continue;
-        }
-        const ring = r === 0 || r === 6 || c === 0 || c === 6;
-        const core = r >= 2 && r <= 4 && c >= 2 && c <= 4;
-        m[rr][cc] = ring || core;
-      }
-    }
-  };
-  finder(0, 0);
-  finder(0, size - 7);
-  finder(size - 7, 0);
-  return m;
-}
+/* ---------- QR code asli (sama dengan halaman Tiket) ---------- */
 
 function QRPlaceholder({ value, box = 132 }: { value: string; box?: number }) {
-  const m = useMemo(() => buildQR(value), [value]);
-  const cell = box / m.length;
-  const runs: ReactElement[] = [];
-  m.forEach((row, r) => {
-    let start = -1;
-    row.forEach((on, c) => {
-      if (on && start < 0) start = c;
-      const last = c === row.length - 1;
-      if (start >= 0 && (!on || last)) {
-        const end = on ? c + 1 : c;
-        runs.push(
-          <View
-            key={`${r}-${start}`}
-            style={{
-              position: "absolute",
-              left: start * cell,
-              top: r * cell,
-              width: (end - start) * cell,
-              height: cell,
-              backgroundColor: COLORS.ink,
-            }}
-          />
-        );
-        start = -1;
-      }
-    });
-  });
   return (
-    <View style={{ width: box, height: box, backgroundColor: COLORS.white }} accessible accessibilityLabel={`QR code tiket ${value}`}>
-      {runs}
+    <View
+      style={{ width: box, height: box, backgroundColor: COLORS.white, alignItems: "center", justifyContent: "center" }}
+      accessible
+      accessibilityLabel={`QR code tiket ${value}`}
+    >
+      <QRCode value={value || "ENCORE"} size={box} color={COLORS.ink} backgroundColor={COLORS.white} />
     </View>
   );
 }
@@ -2188,20 +2118,29 @@ function TicketPhotoModal({
     };
   }, [visible, ticketId, hintText]);
 
-  /** Ambil gambar dari tampilan tiket lalu buka menu bagikan/simpan bawaan HP. */
+  /** Simpan tiket sebagai PDF (mendukung Web dan Native). */
   async function saveAsPhoto() {
     if (saving || !ticket) return;
     setSaving(true);
     try {
-      const uri = await captureRef(shotRef, { format: "png", quality: 1, result: "tmpfile" });
-      if (!(await Sharing.isAvailableAsync())) {
-        Alert.alert("Tidak didukung", "Perangkat ini tidak mendukung menu bagikan.");
-        return;
+      await saveTicketPdf({
+        code: ticket.code,
+        invoice: ticket.invoice,
+        title: ticket.title,
+        subtitle: ticket.subtitle,
+        date: ticket.date,
+        time: ticket.time,
+        venue: ticket.venue,
+        area: ticket.area,
+        category: ticket.category,
+        seat: ticket.seat,
+        holder: ticket.holder,
+      });
+      if (Platform.OS === "web") {
+        showAlert("PDF berhasil diunduh", `Tiket ${ticket.invoice} sudah disimpan sebagai PDF.`);
       }
-      // Di menu ini pilih "Simpan ke galeri / Foto / File", atau kirim lewat WhatsApp dll.
-      await Sharing.shareAsync(uri, { mimeType: "image/png", UTI: "public.png", dialogTitle: `Tiket ${ticket.title}` });
     } catch (e: any) {
-      Alert.alert("Gagal menyimpan", e?.message ?? "Coba lagi.");
+      showAlert("Gagal menyimpan PDF", e?.message ?? "Coba lagi.");
     } finally {
       setSaving(false);
     }
@@ -2308,14 +2247,14 @@ function TicketPhotoModal({
                 disabled={saving}
                 accessibilityRole="button"
                 accessibilityState={{ disabled: saving, busy: saving }}
-                accessibilityLabel="Simpan tiket sebagai foto"
+                accessibilityLabel="Simpan tiket sebagai PDF"
               >
                 {saving ? (
                   <ActivityIndicator color={COLORS.white} />
                 ) : (
                   <>
-                    <Ionicons name="image-outline" size={17} color={COLORS.white} />
-                    <Text style={tk.primaryText}>Simpan / Bagikan Tiket (Foto)</Text>
+                    <Ionicons name="document-text-outline" size={17} color={COLORS.white} />
+                    <Text style={tk.primaryText}>Simpan Tiket (PDF)</Text>
                   </>
                 )}
               </Pressable>

@@ -86,9 +86,11 @@ type ReportInput = {
 };
 
 async function buildSalesPdf({ month, tickets, revenue, prevTickets, prevRevenue }: ReportInput) {
-  const [{ jsPDF }, { default: autoTable }] = await Promise.all([import("jspdf"), import("jspdf-autotable")]);
+  const [jpMod, atMod] = await Promise.all([import("jspdf"), import("jspdf-autotable")]);
+  const JsPDF = jpMod.jsPDF ?? (jpMod as { default: typeof jpMod.jsPDF }).default;
+  const autoTable = ((atMod as { autoTable?: typeof atMod.default }).autoTable ?? atMod.default) as typeof atMod.default;
 
-  const doc = new jsPDF({ unit: "mm", format: "a4" });
+  const doc = new JsPDF({ unit: "mm", format: "a4" });
   const PW = 210, PH = 297, M = 14, CW = PW - M * 2;
 
   const [yy, mm] = month.split("-").map(Number);
@@ -200,34 +202,36 @@ async function buildSalesPdf({ month, tickets, revenue, prevTickets, prevRevenue
   const y = (v: number) => py1 - (v / max) * (py1 - py0);
 
   if (n > 0) {
-    // area (kurva mulus, sama dengan grafik di layar)
-    const curves = tickets.slice(0, -1).map((_, i) => {
-      const cx = (x(i) + x(i + 1)) / 2;
-      const dy = y(tickets[i + 1]) - y(tickets[i]);
-      return [cx - x(i), 0, cx - x(i), dy, x(i + 1) - x(i), dy];
-    });
-    fill(C.tint);
-    doc.lines([[0, y(tickets[0]) - py1], ...curves, [0, py1 - y(tickets[n - 1])]], x(0), py1, [1, 1], "F", true);
+    if (n > 1) {
+      // area (kurva mulus, sama dengan grafik di layar)
+      const curves = tickets.slice(0, -1).map((_, i) => {
+        const cx = (x(i) + x(i + 1)) / 2;
+        const dy = y(tickets[i + 1]) - y(tickets[i]);
+        return [cx - x(i), 0, cx - x(i), dy, x(i + 1) - x(i), dy];
+      });
+      fill(C.tint);
+      doc.lines([[0, y(tickets[0]) - py1], ...curves, [0, py1 - y(tickets[n - 1])]], x(0), py1, [1, 1], "F", true);
 
-    // garis bantu + label sumbu Y
-    stroke(C.line);
-    doc.setLineWidth(0.2);
-    font("normal", 6.5);
-    ink(C.muted);
-    [0, 0.25, 0.5, 0.75, 1].forEach((t) => {
-      const gy = y(max * t);
-      doc.setLineDashPattern(t === 0 ? [] : [0.8, 1.2], 0);
-      doc.line(px0, gy, px1, gy);
-      doc.setLineDashPattern([], 0);
-      doc.text(nf.format(max * t), px0 - 2.5, gy + 0.9, { align: "right" });
-    });
+      // garis bantu + label sumbu Y
+      stroke(C.line);
+      doc.setLineWidth(0.2);
+      font("normal", 6.5);
+      ink(C.muted);
+      [0, 0.25, 0.5, 0.75, 1].forEach((t) => {
+        const gy = y(max * t);
+        doc.setLineDashPattern(t === 0 ? [] : [0.8, 1.2], 0);
+        doc.line(px0, gy, px1, gy);
+        doc.setLineDashPattern([], 0);
+        doc.text(nf.format(max * t), px0 - 2.5, gy + 0.9, { align: "right" });
+      });
 
-    // garis utama
-    stroke(C.navy);
-    doc.setLineWidth(0.7);
-    doc.setLineJoin("round");
-    doc.setLineCap("round");
-    doc.lines(curves, x(0), y(tickets[0]), [1, 1], "S", false);
+      // garis utama
+      stroke(C.navy);
+      doc.setLineWidth(0.7);
+      doc.setLineJoin("round");
+      doc.setLineCap("round");
+      doc.lines(curves, x(0), y(tickets[0]), [1, 1], "S", false);
+    }
 
     // titik data
     fill(C.navy);

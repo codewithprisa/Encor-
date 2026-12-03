@@ -6,7 +6,6 @@ import {
   Pressable,
   StyleSheet,
   Platform,
-  Alert,
   TextInput,
   Image,
   ActivityIndicator,
@@ -16,6 +15,7 @@ import { Ionicons } from "@expo/vector-icons";
 import { Stack, useRouter, useLocalSearchParams } from "expo-router";
 
 import { api, imageUrl } from "@/lib/api";
+import { showAlert } from "@/lib/alerts";
 
 /* ===================== KONSTANTA ===================== */
 
@@ -236,9 +236,7 @@ export default function CheckoutScreen() {
 
   useEffect(() => {
     if (secondsLeft !== 0) return;
-    Alert.alert("Waktu habis", "Waktu pembayaran sudah berakhir. Silakan pilih tiket lagi.", [
-      { text: "OK", onPress: () => router.back() },
-    ]);
+    showAlert("Waktu habis", "Waktu pembayaran sudah berakhir. Silakan pilih tiket lagi.", () => router.back());
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [secondsLeft]);
 
@@ -255,15 +253,15 @@ export default function CheckoutScreen() {
 
   const handlePay = async () => {
     if (items.length === 0) {
-      Alert.alert("Belum ada kursi", "Silakan pilih kursi terlebih dahulu.");
+      showAlert("Belum ada kursi", "Silakan pilih kursi terlebih dahulu.");
       return;
     }
     if (!selected) {
-      Alert.alert("Pilih metode", "Pilih salah satu metode pembayaran dulu.");
+      showAlert("Pilih metode", "Pilih salah satu metode pembayaran dulu.");
       return;
     }
     if (!name.trim() || !email.trim()) {
-      Alert.alert("Data pemesan", "Nama dan email wajib diisi.");
+      showAlert("Data pemesan", "Nama dan email wajib diisi.");
       return;
     }
 
@@ -286,7 +284,7 @@ export default function CheckoutScreen() {
       if (!orderId) throw new Error("Pesanan gagal dibuat. Coba lagi.");
     } catch (e: any) {
       setSubmitting(false);
-      Alert.alert("Gagal membuat pesanan", e?.message ?? "Coba lagi.");
+      showAlert("Gagal membuat pesanan", e?.message ?? "Coba lagi.");
       return;
     }
     setSubmitting(false);

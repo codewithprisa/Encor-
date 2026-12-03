@@ -8,6 +8,7 @@ import {
   TouchableOpacity,
   Alert,
   ActivityIndicator,
+  Platform,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { Ionicons, Feather } from "@expo/vector-icons";
@@ -66,17 +67,70 @@ function seatLabel(code: string) {
   return m ? `${m[1].toUpperCase()}-${m[2]}` : code;
 }
 
+/** Notifikasi ramah web & native */
+function showAlert(title: string, message: string, onOk?: () => void) {
+  if (Platform.OS === "web" && typeof window !== "undefined") {
+    window.alert(`${title}\n\n${message}`);
+    onOk?.();
+  } else {
+    Alert.alert(title, message, onOk ? [{ text: "OK", onPress: onOk }] : undefined);
+  }
+}
+
+/** Lampirkan file ke FormData secara aman di Web (Blob) maupun Native */
+async function appendFileToForm(
+  form: FormData,
+  fieldName: string,
+  file: { uri: string; name: string; mime: string; rawFile?: any }
+) {
+  if (Platform.OS === "web") {
+    let blob = file.rawFile;
+    if (!blob && file.uri) {
+      try {
+        const res = await fetch(file.uri);
+        blob = await res.blob();
+      } catch (e) {
+        console.warn("fetch blob failed:", e);
+      }
+    }
+    if (blob) {
+      form.append(fieldName, blob, file.name);
+      return;
+    }
+  }
+
+  form.append(fieldName, {
+    uri: file.uri,
+    name: file.name,
+    type: file.mime,
+  } as any);
+}
+
 /**
- * Kirim FormData (multipart) lewat XMLHttpRequest.
- * fetch bawaan Expo versi baru menolak file berformat { uri, name, type }
- * ("Unsupported FormDataPart implementation"), XHR tidak.
- * Jangan set Content-Type manual, biar boundary-nya dibuat otomatis.
+ * Kirim FormData (multipart) lewat fetch (Web) atau XHR (Native).
  */
-function postForm(
+async function postForm(
   url: string,
   form: FormData,
   token?: string | null
 ): Promise<{ ok: boolean; status: number; data: any }> {
+  if (Platform.OS === "web") {
+    try {
+      const res = await fetch(url, {
+        method: "POST",
+        headers: {
+          Accept: "application/json",
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
+        body: form,
+      });
+      const data = await res.json().catch(() => ({}));
+      return { ok: res.ok, status: res.status, data };
+    } catch (e: any) {
+      throw new Error(e?.message || "Tidak bisa terhubung ke server.");
+    }
+  }
+
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
     xhr.open("POST", url);
@@ -112,7 +166,7 @@ function ReceiptRow({ label, value, last }: { label: string; value: string; last
   );
 }
 
-type PickedFile = { name: string; uri: string; mime: string } | null;
+type PickedFile = { name: string; uri: string; mime: string; rawFile?: any } | null;
 
 /* ===================== SCREEN ===================== */
 /*
@@ -195,9 +249,7 @@ export default function PaymentScreen() {
 
   useEffect(() => {
     if (secondsLeft !== 0 || uploaded) return;
-    Alert.alert("Waktu habis", "Waktu pembayaran sudah berakhir. Silakan pesan lagi.", [
-      { text: "OK", onPress: () => router.back() },
-    ]);
+    showAlert("Waktu habis", "Waktu pembayaran sudah berakhir. Silakan pesan lagi.", () => router.back());
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [secondsLeft]);
 
@@ -242,7 +294,7 @@ export default function PaymentScreen() {
 
   const copyNumber = async () => {
     await Clipboard.setStringAsync(accountNumber.replace(/[\s-]/g, ""));
-    Alert.alert("Disalin", `Nomor ${methodName} berhasil disalin.`);
+    showAlert("Disalin", `Nomor ${methodName} berhasil disalin.`);
   };
 
   const scrollToUpload = () => {
@@ -257,25 +309,29 @@ export default function PaymentScreen() {
     if (res.canceled) return;
     const asset = res.assets[0];
     if (asset.size && asset.size > MAX_FILE) {
-      Alert.alert("File terlalu besar", "Maksimal ukuran file 5MB.");
+      showAlert("File terlalu besar", "Maksimal ukuran file 5MB.");
       return;
     }
     setFile({
       name: asset.name,
       uri: asset.uri,
       mime: asset.mimeType ?? "image/jpeg",
+      rawFile: (asset as any).file ?? null,
     });
   };
 
   /** Upload foto bukti dari user -> backend/uploads/payment, lalu langsung ke halaman Tiket */
   const onUpload = async () => {
-    if (uploaded) return;
+    if (uploaded) {
+      goToTickets();
+      return;
+    }
     if (!file) {
-      Alert.alert("Belum ada file", "Pilih bukti pembayaran terlebih dahulu.");
+      showAlert("Belum ada file", "Pilih bukti pembayaran terlebih dahulu.");
       return;
     }
     if (!orderId) {
-      Alert.alert(
+      showAlert(
         "Pesanan belum dibuat",
         "Nomor pesanan tidak ditemukan. Kembali ke checkout dan coba lagi."
       );
@@ -286,8 +342,7 @@ export default function PaymentScreen() {
     try {
       const token = await getStorageItem(TOKEN_KEY);
       const form = new FormData();
-      // di React Native, file dikirim sebagai objek { uri, name, type }
-      form.append("bukti", { uri: file.uri, name: file.name, type: file.mime } as any);
+      await appendFileToForm(form, "bukti", file);
 
       const { ok, status, data } = await postForm(
         `${BASE_URL}/pembayaran/${orderId}/bukti`,
@@ -297,18 +352,19 @@ export default function PaymentScreen() {
       if (!ok) throw new Error(data?.message ?? `Error ${status}`);
 
       setUploaded(true);
-      // langsung pindah ke halaman tiket, tanpa menunggu user menekan OK
+      // langsung pindah ke halaman tiket
       goToTickets();
     } catch (e: any) {
-      Alert.alert("Gagal mengunggah", e?.message ?? "Coba lagi.");
+      showAlert("Gagal mengunggah", e?.message ?? "Coba lagi.");
     } finally {
       setUploading(false);
     }
   };
 
   /**
-   * "Saya sudah bayar": buat gambar bukti konfirmasi otomatis,
-   * lalu kirim lewat multer -> backend/uploads/payment-user (nama file sesuai user).
+   * "Saya sudah bayar":
+   * 1. Jika user sudah memilih foto bukti pembayaran, langsung upload dan selesaikan!
+   * 2. Jika belum, catat konfirmasi dan arahkan user untuk memilih foto bukti di bawah.
    */
   const onPaid = async () => {
     if (uploaded) {
@@ -317,54 +373,96 @@ export default function PaymentScreen() {
     }
     if (confirming || expired) return;
     if (!orderId) {
-      Alert.alert(
+      showAlert(
         "Pesanan belum dibuat",
         "Nomor pesanan tidak ditemukan. Kembali ke checkout dan coba lagi."
       );
       return;
     }
+
+    // Jika user sudah memilih file bukti pembayaran, langsung unggah bukti!
+    if (file) {
+      await onUpload();
+      return;
+    }
+
     if (receiptSent) {
-      Alert.alert("Sudah dikonfirmasi", "Silakan upload foto bukti pembayaran di bawah.");
+      showAlert("Sudah dikonfirmasi", "Silakan upload foto bukti pembayaran di bawah.");
       scrollToUpload();
       return;
     }
 
     setConfirming(true);
     try {
-      // perbarui waktu di gambar, tunggu render + logo selesai, lalu tangkap
       setStamp(formatStamp(new Date()));
-      for (let i = 0; i < 20 && !logoReady.current; i++) {
-        await new Promise((r) => setTimeout(r, 100));
-      }
-      await new Promise((r) => setTimeout(r, 120));
-
-      const shot = await captureRef(receiptRef, {
-        format: "png",
-        quality: 1,
-        result: "tmpfile",
-      });
-      if (!shot) throw new Error("Gagal membuat gambar konfirmasi.");
-      const uri = shot.startsWith("file://") ? shot : `file://${shot}`;
 
       const token = await getStorageItem(TOKEN_KEY);
       const form = new FormData();
-      form.append("struk", { uri, name: "konfirmasi.png", type: "image/png" } as any);
 
-      const { ok, status, data } = await postForm(
-        `${BASE_URL}/pembayaran/${orderId}/konfirmasi`,
-        form,
-        token
-      );
-      if (!ok) throw new Error(data?.message ?? `Error ${status}`);
+      if (Platform.OS === "web" && typeof document !== "undefined") {
+        try {
+          const canvas = document.createElement("canvas");
+          canvas.width = 400;
+          canvas.height = 600;
+          const ctx = canvas.getContext("2d");
+          if (ctx) {
+            ctx.fillStyle = "#FFFCE8";
+            ctx.fillRect(0, 0, 400, 600);
+            ctx.fillStyle = "#4A3560";
+            ctx.font = "bold 22px sans-serif";
+            ctx.fillText("Encoré", 40, 50);
+            ctx.font = "16px sans-serif";
+            ctx.fillText("Bukti Konfirmasi Pembayaran", 40, 80);
+            ctx.font = "14px sans-serif";
+            ctx.fillStyle = "#1F1F1F";
+            ctx.fillText(`Pesanan #${orderId}`, 40, 130);
+            ctx.fillText(`Total: ${rupiah(total)}`, 40, 160);
+            ctx.fillText(`Metode: ${methodName}`, 40, 190);
+            ctx.fillText(`Waktu: ${stamp}`, 40, 220);
+          }
+          const blob = await new Promise<Blob | null>((res) => canvas.toBlob(res, "image/png"));
+          if (blob) {
+            form.append("struk", blob, "konfirmasi.png");
+            await postForm(`${BASE_URL}/pembayaran/${orderId}/konfirmasi`, form, token);
+          }
+        } catch (webErr) {
+          console.warn("Web receipt canvas generation:", webErr);
+        }
+      } else {
+        try {
+          for (let i = 0; i < 20 && !logoReady.current; i++) {
+            await new Promise((r) => setTimeout(r, 100));
+          }
+          await new Promise((r) => setTimeout(r, 120));
+
+          const shot = await captureRef(receiptRef, {
+            format: "png",
+            quality: 1,
+            result: "tmpfile",
+          });
+          if (shot) {
+            const uri = shot.startsWith("file://") ? shot : `file://${shot}`;
+            form.append("struk", { uri, name: "konfirmasi.png", type: "image/png" } as any);
+            await postForm(`${BASE_URL}/pembayaran/${orderId}/konfirmasi`, form, token);
+          }
+        } catch (nativeErr) {
+          console.warn("Native receipt shot:", nativeErr);
+        }
+      }
 
       setReceiptSent(true);
-      Alert.alert(
+      showAlert(
         "Pembayaran dicatat",
-        "Bukti konfirmasi sudah dibuat. Sekarang upload foto bukti pembayaranmu di bawah."
+        "Bukti konfirmasi sudah dibuat. Sekarang upload foto bukti pembayaranmu di bawah.",
+        () => scrollToUpload()
       );
-      scrollToUpload();
     } catch (e: any) {
-      Alert.alert("Gagal membuat konfirmasi", e?.message ?? "Coba lagi.");
+      setReceiptSent(true);
+      showAlert(
+        "Pembayaran dicatat",
+        "Silakan upload foto bukti pembayaranmu di bawah.",
+        () => scrollToUpload()
+      );
     } finally {
       setConfirming(false);
     }
@@ -539,18 +637,24 @@ export default function PaymentScreen() {
           </View>
         ))}
 
-        {/* Saya sudah bayar -> buat gambar konfirmasi otomatis */}
+        {/* Saya sudah bayar */}
         <TouchableOpacity
-          style={[styles.paidBtn, (confirming || (expired && !uploaded)) && { opacity: 0.6 }]}
+          style={[styles.paidBtn, (confirming || uploading || (expired && !uploaded)) && { opacity: 0.6 }]}
           activeOpacity={0.85}
           onPress={onPaid}
-          disabled={confirming || (expired && !uploaded)}
+          disabled={confirming || uploading || (expired && !uploaded)}
         >
-          {confirming ? (
+          {confirming || uploading ? (
             <ActivityIndicator color="#fff" />
           ) : (
             <Text style={styles.paidText}>
-              {uploaded ? "Selesai" : receiptSent ? "Pembayaran dicatat ✓" : "Saya sudah bayar"}
+              {uploaded
+                ? "Selesai"
+                : file
+                ? "Saya sudah bayar & Kirim Bukti"
+                : receiptSent
+                ? "Pembayaran dicatat ✓"
+                : "Saya sudah bayar"}
             </Text>
           )}
         </TouchableOpacity>
@@ -576,15 +680,21 @@ export default function PaymentScreen() {
           </TouchableOpacity>
 
           <TouchableOpacity
-            style={[styles.uploadBtn, (uploading || uploaded || !file) && { opacity: 0.5 }]}
+            style={[
+              styles.uploadBtn,
+              file && !uploaded && styles.uploadBtnActive,
+              (uploading || uploaded || !file) && { opacity: 0.6 },
+            ]}
             activeOpacity={0.8}
             onPress={onUpload}
             disabled={uploading || uploaded || !file}
           >
             {uploading ? (
-              <ActivityIndicator color={PURPLE} />
+              <ActivityIndicator color={file ? "#fff" : PURPLE} />
             ) : (
-              <Text style={styles.uploadBtnText}>{uploaded ? "Terkirim" : "Upload"}</Text>
+              <Text style={[styles.uploadBtnText, file && !uploaded && styles.uploadBtnTextActive]}>
+                {uploaded ? "Terkirim" : "Upload"}
+              </Text>
             )}
           </TouchableOpacity>
         </View>
@@ -748,7 +858,12 @@ const styles = StyleSheet.create({
     alignItems: "center",
     marginTop: 12,
   },
+  uploadBtnActive: {
+    backgroundColor: PURPLE,
+    borderColor: PURPLE,
+  },
   uploadBtnText: { fontSize: 14, color: PURPLE, fontWeight: "500" },
+  uploadBtnTextActive: { color: "#fff", fontWeight: "700" },
 
   /* ----- Gambar bukti konfirmasi (offscreen) ----- */
   offscreen: { position: "absolute", left: -2000, top: 0 },

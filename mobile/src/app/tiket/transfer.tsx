@@ -2,7 +2,6 @@ import { Ionicons } from "@expo/vector-icons";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   ActivityIndicator,
-  Alert,
   BackHandler,
   Image,
   KeyboardAvoidingView,
@@ -17,6 +16,7 @@ import {
 import { SafeAreaView } from "react-native-safe-area-context";
 
 import { api, imageUrl } from "@/lib/api";
+import { confirmDialog } from "@/lib/alerts";
 
 /* =====================================================================
  * TEMA (sama dengan halaman lain)
@@ -318,37 +318,33 @@ function TransferForm({
   const [sending, setSending] = useState(false);
 
   function submit() {
+    if (sending) return;
     setError(null);
-    Alert.alert(
+    confirmDialog(
       "Kirim tiket?",
       `Permintaan transfer akan dikirim ke ${recipient.name}. Tiket baru berpindah setelah ${recipient.name} menerimanya, dan transfer yang sudah diterima tidak bisa dibatalkan.`,
-      [
-        { text: "Batal", style: "cancel" },
-        {
-          text: "Kirim",
-          onPress: async () => {
-            setSending(true);
-            try {
-              const res: any = await api.transferTicket({
-                ticketId: ticket.id,
-                recipientId: recipient.id,
-                message: message.trim(),
-              });
-              onSend({
-                transferId: res?.id ? String(res.id) : undefined,
-                recipientId: recipient.id,
-                name: recipient.name,
-                contact: recipient.email,
-                message: message.trim(),
-              });
-            } catch (e: any) {
-              setError(e?.message ?? "Gagal mengirim transfer. Coba lagi.");
-            } finally {
-              setSending(false);
-            }
-          },
-        },
-      ]
+      async () => {
+        setSending(true);
+        try {
+          const res: any = await api.transferTicket({
+            ticketId: ticket.id,
+            recipientId: recipient.id,
+            message: message.trim(),
+          });
+          onSend({
+            transferId: res?.id ? String(res.id) : undefined,
+            recipientId: recipient.id,
+            name: recipient.name,
+            contact: recipient.email,
+            message: message.trim(),
+          });
+        } catch (e: any) {
+          setError(e?.message ?? "Gagal mengirim transfer. Coba lagi.");
+        } finally {
+          setSending(false);
+        }
+      },
+      { confirmText: "Kirim", cancelText: "Batal" }
     );
   }
 

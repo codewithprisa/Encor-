@@ -973,16 +973,28 @@ const css = `
 
 .kat-hint { margin: 0 0 12px; font-size: 13px; color: var(--ink-2); }
 .kat-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.kat-card {
+  border: 1px solid var(--peach-line); border-radius: 10px; background: #fff; overflow: hidden;
+}
 .kat-btn {
   width: 100%; display: flex; align-items: center; gap: 10px; padding: 10px 12px; text-align: left;
-  border: 1px solid var(--peach-line); border-radius: 10px; background: #fff;
+  border: 0; border-radius: 0; background: #fff;
 }
-.kat-btn:hover:not(:disabled) { border-color: #1e4f86; background: #f5f9ff; }
+.kat-btn:hover:not(:disabled) { background: #f5f9ff; }
 .kat-sw { width: 16px; height: 16px; border-radius: 5px; flex: none; border: 1px solid rgba(0,0,0,0.18); }
 .kat-info { flex: 1; display: flex; flex-direction: column; min-width: 0; }
 .kat-info small { color: var(--ink-2); font-size: 12px; }
 .kat-sw-rusak { background: #ef4444; border-color: #b91c1c; }
 .kat-count { font-size: 12px; color: var(--ink-2); white-space: nowrap; }
+.kat-price-row {
+  display: flex; align-items: center; gap: 8px; padding: 8px 12px;
+  border-top: 1px solid #f5e6d8; background: #fffaf5;
+}
+.kat-price-row span { font-size: 12px; font-weight: 700; color: #1e4f86; }
+.kat-price-row input {
+  flex: 1; min-width: 0; padding: 6px 10px; font-size: 13px; border-radius: 7px;
+  border: 1px solid #e7c9b4; background: #fff; color: var(--ink);
+}
 
 /* ---------- Kategori tiket ---------- */
 .stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 16px; margin: 20px 0; }
@@ -1161,6 +1173,7 @@ export default function EventPage() {
   const [seats, setSeats] = useState<Record<string, SeatStatus>>({});
   const [seatJenis, setSeatJenis] = useState<Record<string, string>>({}); // "r-c" -> jenis kursi
   const [denahKategori, setDenahKategori] = useState<Kategori[]>([]);
+  const [denahHargaDraft, setDenahHargaDraft] = useState<Record<number, string>>({});
   const [selected, setSelected] = useState<Record<string, boolean>>({});
   const [isMouseDragging, setIsMouseDragging] = useState(false);
   const [dragTargetState, setDragTargetState] = useState<boolean>(true);
@@ -1271,11 +1284,12 @@ export default function EventPage() {
 
   // kursi yang belum diatur memakai kategori seated pertama
   const defaultJenis: string | null = daftarJenis.find((j) => j.kat.tipe !== "Festival")?.key ?? daftarJenis[0]?.key ?? null;
+  const defaultKat = infoJenis(defaultJenis)?.kat ?? null;
   const jenisOf = (key: string): string | null => {
     const j = seatJenis[key];
     return j && infoJenis(j) ? j : defaultJenis;
   };
-  const hargaBase = infoJenis(defaultJenis)?.kat.harga ?? 0;
+  const hargaBaseStr = defaultKat ? (denahHargaDraft[defaultKat.id] ?? String(defaultKat.harga)) : "0";
 
   let cTersedia = 0;
   let cTerjualRes = 0;
@@ -1643,6 +1657,11 @@ export default function EventPage() {
         const list: any[] = Array.isArray(kr.value) ? kr.value : kr.value.data ?? [];
         kats = list.map(toKategori);
         setDenahKategori(kats);
+        const draft: Record<number, string> = {};
+        kats.forEach((k) => {
+          draft[k.id] = String(k.harga);
+        });
+        setDenahHargaDraft(draft);
       } else {
         showToast("Kategori tiket gagal dimuat.");
       }
@@ -1812,6 +1831,32 @@ export default function EventPage() {
 
     try {
       setDenahSaving(true);
+
+      // Simpan perubahan harga kategori yang diketik langsung di halaman denah kursi
+      for (const kat of katAktif) {
+        const rawHarga = denahHargaDraft[kat.id];
+        if (rawHarga === undefined) continue;
+        const parsedHarga = Number(rawHarga);
+        if (!Number.isFinite(parsedHarga) || parsedHarga < 0) {
+          showToast(`Harga untuk kategori "${kat.nama}" tidak valid.`);
+          setDenahSaving(false);
+          return;
+        }
+        if (parsedHarga !== kat.harga) {
+          await request(`/kategori/${kat.id}`, {
+            method: "PUT",
+            body: JSON.stringify({
+              nama: kat.nama,
+              tipe: kat.tipe,
+              harga: parsedHarga,
+              kuota: kat.kuota,
+              status: kat.status,
+              warna: kat.warna || "#60A5FA",
+            }),
+          });
+        }
+      }
+
       await request(`/events/${aktifId}/denah`, {
         method: "PUT",
         body: JSON.stringify({
@@ -1823,9 +1868,9 @@ export default function EventPage() {
           kategoriDefaultId: anyId,
         }),
       });
-      showToast("Denah kursi berhasil disimpan.");
+      showToast("Denah kursi & harga berhasil disimpan.");
       setSelected({});
-      await loadEvents(); // kapasitas event ikut berubah
+      await Promise.all([loadEvents(), loadKategori(aktifId)]);
 
       // Jika denah dibuka dari halaman Edit Event, kembali ke form edit.
       // Jika denah dibuat setelah event baru disimpan, kembali ke daftar event.
@@ -2970,10 +3015,16 @@ export default function EventPage() {
                         <span>Rp</span>
                         <input
                           id="d-harga"
-                          type="text"
-                          readOnly
-                          value={hargaBase.toLocaleString("id-ID")}
-                          title="Harga mengikuti kategori tiket. Ubah di tab Kategori Tiket."
+                          type="number"
+                          min={0}
+                          placeholder={defaultKat ? "Masukkan harga base" : "Buat kategori tiket dulu"}
+                          disabled={!defaultKat}
+                          value={defaultKat ? hargaBaseStr : ""}
+                          onChange={(e) => {
+                            if (!defaultKat) return;
+                            setDenahHargaDraft((prev) => ({ ...prev, [defaultKat.id]: e.target.value }));
+                          }}
+                          title={defaultKat ? `Harga kategori ${defaultKat.nama}` : "Buat kategori tiket terlebih dahulu"}
                         />
                       </div>
                     </div>
@@ -3029,25 +3080,44 @@ export default function EventPage() {
                     )}
 
                     <ul className="kat-list">
-                      {daftarJenis.map((j) => (
-                        <li key={j.key}>
-                          <button
-                            type="button"
-                            className="kat-btn"
-                            disabled={cTerpilih === 0}
-                            onClick={() => terapkanJenis(j.key)}
-                          >
-                            <span className="kat-sw" style={{ background: j.warna }} aria-hidden="true" />
-                            <span className="kat-info">
-                              <strong>{j.label}</strong>
-                              <small>{rupiah(j.kat.harga)}</small>
-                            </span>
-                            <span className="kat-count">{jenisCount[j.key] ?? 0} kursi</span>
-                          </button>
-                        </li>
-                      ))}
+                      {daftarJenis.map((j) => {
+                        const hargaVal = denahHargaDraft[j.kat.id] ?? String(j.kat.harga);
+                        return (
+                          <li key={j.key} className="kat-card">
+                            <button
+                              type="button"
+                              className="kat-btn"
+                              disabled={cTerpilih === 0}
+                              onClick={() => terapkanJenis(j.key)}
+                            >
+                              <span className="kat-sw" style={{ background: j.warna }} aria-hidden="true" />
+                              <span className="kat-info">
+                                <strong>{j.label}</strong>
+                                <small>{cTerpilih > 0 ? "Klik untuk terapkan ke kursi" : rupiah(Number(hargaVal) || 0)}</small>
+                              </span>
+                              <span className="kat-count">{jenisCount[j.key] ?? 0} kursi</span>
+                            </button>
+                            <div className="kat-price-row">
+                              <span>Rp</span>
+                              <input
+                                type="number"
+                                min={0}
+                                aria-label={`Harga ${j.label}`}
+                                placeholder="Harga tiket"
+                                value={hargaVal}
+                                onChange={(e) =>
+                                  setDenahHargaDraft((prev) => ({
+                                    ...prev,
+                                    [j.kat.id]: e.target.value,
+                                  }))
+                                }
+                              />
+                            </div>
+                          </li>
+                        );
+                      })}
 
-                      <li>
+                      <li className="kat-card">
                         <button
                           type="button"
                           className="kat-btn"

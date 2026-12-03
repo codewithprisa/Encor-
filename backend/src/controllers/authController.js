@@ -201,16 +201,17 @@ export const loginUser = async (req, res) => {
 
 export const register = async (req, res) => {
   try {
-    const { name, email, phone, password } = req.body;
+    const { name, email, phone, password } = req.body || {};
+    const cleanName = String(name ?? "").trim();
+    const cleanEmail = String(email ?? "").trim().toLowerCase();
+    const cleanPhone = String(phone ?? "").replace(/[\s-]+/g, "").trim();
 
-    if (!name?.trim() || !email?.trim() || !phone || !password) {
+    if (!cleanName || !cleanEmail || !cleanPhone || !password) {
       return res.status(400).json({ message: "Semua data wajib diisi." });
     }
-    if (password.length < 6) {
+    if (String(password).length < 6) {
       return res.status(400).json({ message: "Kata sandi minimal 6 karakter." });
     }
-
-    const cleanEmail = email.trim().toLowerCase();
 
     const [exist] = await db.execute(
       "SELECT id FROM users WHERE email = ? LIMIT 1",
@@ -220,16 +221,16 @@ export const register = async (req, res) => {
       return res.status(409).json({ message: "Email sudah terdaftar." });
     }
 
-    const hashed = await bcrypt.hash(password, 10);
+    const hashed = await bcrypt.hash(String(password), 10);
 
     // Pastikan nama kolom "phone" sama dengan tabelmu (lihat DESCRIBE users;)
     await db.execute(
       `INSERT INTO users (name, email, phone, password, role, status)
        VALUES (?, ?, ?, ?, 'user', 'active')`,
-      [name.trim(), cleanEmail, phone, hashed]
+      [cleanName, cleanEmail, cleanPhone, hashed]
     );
 
-    return res.status(201).json({ message: "Pendaftaran berhasil." });
+    return res.status(201).json({ success: true, message: "Pendaftaran berhasil." });
   } catch (err) {
     console.error("Register error:", err);
     return res.status(500).json({ message: "Terjadi kesalahan server." });

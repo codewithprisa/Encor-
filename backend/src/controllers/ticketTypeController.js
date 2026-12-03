@@ -39,8 +39,8 @@ function bodyKategori(b) {
 
 function validasi(k) {
   if (!k.nama) return "Nama kategori wajib diisi.";
-  if (!k.harga || k.harga < 0) return "Harga harus diisi dengan angka yang valid.";
-  if (!k.kuota || k.kuota < 1) return "Kuota minimal 1.";
+  if (!Number.isFinite(k.harga) || k.harga < 0) return "Harga harus diisi dengan angka yang valid.";
+  if (!Number.isFinite(k.kuota) || k.kuota < 1) return "Kuota minimal 1.";
   return null;
 }
 

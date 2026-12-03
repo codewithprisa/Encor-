@@ -182,7 +182,15 @@ export const tiketSaya = async (req, res) => {
               s.section, s.row_name, s.seat_number,
               (SELECT p.payment_proof FROM payments p
                 WHERE p.order_id = o.id AND p.payment_proof IS NOT NULL
-                ORDER BY p.id DESC LIMIT 1) AS payment_proof
+                ORDER BY p.id DESC LIMIT 1) AS payment_proof,
+              (SELECT u_acc.name FROM ticket_transfers tt_acc
+                JOIN users u_acc ON u_acc.id = tt_acc.receiver_id
+                WHERE tt_acc.order_item_id = oi.id AND tt_acc.status = 'accepted'
+                ORDER BY tt_acc.id DESC LIMIT 1) AS transferred_to_name,
+              (SELECT u_pend.name FROM ticket_transfers tt_pend
+                JOIN users u_pend ON u_pend.id = tt_pend.receiver_id
+                WHERE tt_pend.order_item_id = oi.id AND tt_pend.status = 'pending'
+                ORDER BY tt_pend.id DESC LIMIT 1) AS transfer_pending_to
          FROM order_items oi
          JOIN orders o ON o.id = oi.order_id
          JOIN ticket_types tt ON tt.id = oi.ticket_type_id
@@ -220,7 +228,9 @@ export const tiketSaya = async (req, res) => {
         metode: i.payment_method,
         statusBayar: i.payment_status,   // pending | paid | failed | expired | refunded
         statusPesanan: i.order_status,
-        statusTiket: i.ticket_status,    // active | used | cancelled
+        statusTiket: i.ticket_status,    // active | used | cancelled | transferred
+        transferredTo: i.transferred_to_name || null,
+        transferPendingTo: i.transfer_pending_to || null,
         bukti: pathBukti(i.payment_proof),
         pemesan: user?.name ?? "-",
         event: {

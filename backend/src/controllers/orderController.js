@@ -172,14 +172,19 @@
   */
   function urlBukti(file) {
     if (!file) return null;
-    const nama = String(file).replace(/^\/?uploads\//, "");
-    for (const sub of ["", "payments", "bukti"]) {
+    const nama = String(file)
+      .replace(/^\/?uploads\//, "")
+      .replace(/^payment[s]?\//, "")
+      .replace(/^bukti\//, "")
+      .replace(/^payment-user\//, "");
+    for (const sub of ["payment", "payments", "bukti", "payment-user", ""]) {
       if (fs.existsSync(path.join(UPLOAD_DIR, sub, nama))) {
         const depan = sub ? `${sub}/` : "";
         return `${BASE_URL}/uploads/${depan}${encodeURIComponent(nama)}`;
       }
     }
-    return null;
+    // Fallback URL jika path spesifik tidak ditemukan di disk saat pengecekan
+    return `${BASE_URL}/uploads/payment/${encodeURIComponent(nama)}`;
   }
 
   /* GET /api/pesanan?event=<eventId>&status=<Lunas|paid|...>&q=<invoice/nama/email> */
@@ -466,28 +471,32 @@
         });
       }
 
-      // Admin hanya boleh menyetujui pembayaran jika
-      // bukti pembayaran benar-benar sudah diunggah.
+      // Jika admin menyetujui pembayaran menjadi Lunas (paid):
       if (kode === "paid") {
         const [[payment]] = await conn.query(
-          `SELECT id
+          `SELECT id, payment_proof
           FROM payments
           WHERE order_id = ?
-            AND payment_proof IS NOT NULL
-            AND TRIM(payment_proof) <> ''
           LIMIT 1`,
           [order.id]
         );
 
         if (!payment) {
-          await conn.rollback();
-
-          return res.status(400).json({
-            message: "Pesanan belum memiliki bukti pembayaran.",
-          });
+          // Buat record pembayaran jika belum ada
+          await conn.query(
+            `INSERT INTO payments (order_id, payment_method, amount, payment_status, payment_proof, payment_date)
+             VALUES (?, ?, ?, 'pending', 'verified-by-admin', NOW())`,
+            [order.id, order.payment_method || "transfer", order.total_amount || 0]
+          );
+        } else if (!payment.payment_proof || String(payment.payment_proof).trim() === "") {
+          // Jika bukti fisik belum diupload tapi admin sudah memverifikasi manual
+          await conn.query(
+            `UPDATE payments SET payment_proof = 'verified-by-admin' WHERE id = ?`,
+            [payment.id]
+          );
         }
 
-        // Bukti tersedia: baru sekarang pesanan dilunasi.
+        // Tandai lunas dan kurangi stok / tandai kursi
         await tandaiLunas(conn, order.id);
       } else {
         // Gagal atau kedaluwarsa.
@@ -536,5 +545,189 @@
       serverError(res, err);
     } finally {
       conn.release();
+    }
+  };
+
+  /* ═══════════════ Scan & Check-in Tiket (Admin) ═══════════════ */
+
+  const cleanQrInput = (raw) =>
+    String(raw ?? "")
+      .trim()
+      .replace(/^id:\s*/i, "")
+      .trim();
+
+  function formatScanTicket(row) {
+    return {
+      itemId: row.item_id,
+      orderId: row.order_id,
+      invoice: row.invoice_number,
+      kode: row.qr_code,
+      pemesan: row.pemesan,
+      email: row.email,
+      event: row.event_title,
+      kategori: row.ticket_name,
+      kursi: row.section ? `${row.section} ${row.row_name}-${row.seat_number}` : "Standing / Bebas",
+      statusBayar: STATUS_BAYAR_UI[row.payment_status] || row.payment_status,
+      statusBayarKode: row.payment_status,
+      statusTiket: row.ticket_status,
+    };
+  }
+
+  /*
+   * POST /api/pesanan/scan   body: { kode: string }
+   * Memvalidasi QR code tiket dan langsung menandainya sebagai 'used' dalam transaksi.
+   * Jika tiket sudah pernah di-scan ('used'), mengembalikan 409 agar tidak bisa di-scan lagi.
+   */
+  export const scanTiket = async (req, res) => {
+    const kode = cleanQrInput(req.body?.kode);
+    if (!kode) {
+      return res.status(400).json({
+        valid: false,
+        status: "EMPTY",
+        message: "Kode QR tiket wajib diisi.",
+      });
+    }
+
+    const conn = await db.getConnection();
+    try {
+      await conn.beginTransaction();
+
+      const [[row]] = await conn.query(
+        `SELECT oi.id AS item_id, oi.order_id, oi.ticket_status, oi.qr_code,
+                o.invoice_number, o.payment_status, o.order_status,
+                u.name AS pemesan, u.email,
+                tt.ticket_name, e.title AS event_title,
+                s.section, s.row_name, s.seat_number
+           FROM order_items oi
+           JOIN orders o ON o.id = oi.order_id
+           JOIN users u ON u.id = o.user_id
+           JOIN ticket_types tt ON tt.id = oi.ticket_type_id
+           JOIN events e ON e.id = tt.event_id
+           LEFT JOIN seats s ON s.id = oi.seat_id
+          WHERE oi.qr_code = ?
+          LIMIT 1
+          FOR UPDATE`,
+        [kode]
+      );
+
+      if (!row) {
+        await conn.rollback();
+        return res.status(404).json({
+          valid: false,
+          status: "NOT_FOUND",
+          message: "Kode QR tiket tidak ditemukan di sistem.",
+        });
+      }
+
+      const ticket = formatScanTicket(row);
+
+      if (row.payment_status !== "paid") {
+        await conn.rollback();
+        return res.status(409).json({
+          valid: false,
+          status: "UNPAID",
+          message: `Tiket belum lunas (status pembayaran: ${ticket.statusBayar}). Tidak bisa check-in.`,
+          ticket,
+        });
+      }
+
+      if (row.ticket_status === "used") {
+        await conn.rollback();
+        return res.status(409).json({
+          valid: false,
+          status: "ALREADY_USED",
+          message: "Tiket ini SUDAH PERNAH di-scan sebelumnya dan tidak dapat digunakan lagi.",
+          ticket,
+        });
+      }
+
+      if (row.ticket_status === "transferred") {
+        await conn.rollback();
+        return res.status(409).json({
+          valid: false,
+          status: "TRANSFERRED",
+          message: "Tiket ini sudah ditransfer ke pengguna lain sehingga QR lama tidak berlaku lagi.",
+          ticket,
+        });
+      }
+
+      if (row.ticket_status !== "active") {
+        await conn.rollback();
+        return res.status(409).json({
+          valid: false,
+          status: "INVALID_STATUS",
+          message: `Tiket tidak dapat digunakan (status: ${row.ticket_status}).`,
+          ticket,
+        });
+      }
+
+      const [upd] = await conn.query(
+        "UPDATE order_items SET ticket_status = 'used' WHERE id = ? AND ticket_status = 'active'",
+        [row.item_id]
+      );
+
+      if (upd.affectedRows === 0) {
+        await conn.rollback();
+        return res.status(409).json({
+          valid: false,
+          status: "ALREADY_USED",
+          message: "Tiket sudah di-scan sebelumnya.",
+          ticket,
+        });
+      }
+
+      await conn.commit();
+
+      return res.json({
+        valid: true,
+        status: "SUCCESS",
+        message: "Tiket valid! Check-in berhasil dicatat.",
+        ticket: { ...ticket, statusTiket: "used" },
+      });
+    } catch (err) {
+      await conn.rollback();
+      serverError(res, err);
+    } finally {
+      conn.release();
+    }
+  };
+
+  /* GET /api/pesanan/scan/riwayat */
+  export const getScanRiwayat = async (_req, res) => {
+    try {
+      const [[stats]] = await db.query(
+        `SELECT
+           SUM(CASE WHEN o.payment_status = 'paid' AND oi.ticket_status = 'active' THEN 1 ELSE 0 END) AS totalAktif,
+           SUM(CASE WHEN o.payment_status = 'paid' AND oi.ticket_status = 'used' THEN 1 ELSE 0 END) AS totalUsed
+         FROM order_items oi
+         JOIN orders o ON o.id = oi.order_id`
+      );
+
+      const [rows] = await db.query(
+        `SELECT oi.id AS item_id, oi.order_id, oi.ticket_status, oi.qr_code,
+                o.invoice_number, o.payment_status,
+                u.name AS pemesan, u.email,
+                tt.ticket_name, e.title AS event_title,
+                s.section, s.row_name, s.seat_number
+           FROM order_items oi
+           JOIN orders o ON o.id = oi.order_id
+           JOIN users u ON u.id = o.user_id
+           JOIN ticket_types tt ON tt.id = oi.ticket_type_id
+           JOIN events e ON e.id = tt.event_id
+           LEFT JOIN seats s ON s.id = oi.seat_id
+          WHERE oi.ticket_status = 'used'
+          ORDER BY oi.id DESC
+          LIMIT 50`
+      );
+
+      return res.json({
+        stats: {
+          totalAktif: Number(stats?.totalAktif ?? 0),
+          totalUsed: Number(stats?.totalUsed ?? 0),
+        },
+        riwayat: rows.map(formatScanTicket),
+      });
+    } catch (err) {
+      serverError(res, err);
     }
   };

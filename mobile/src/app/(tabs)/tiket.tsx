@@ -1,11 +1,9 @@
 import { Ionicons } from "@expo/vector-icons";
 import { Stack, useFocusEffect, useLocalSearchParams, useRouter } from "expo-router";
 import { getStorageItem, setStorageItem } from "@/lib/tokenStorage";
-import * as Sharing from "expo-sharing";
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
-  Alert,
   BackHandler,
   Image,
   Platform,
@@ -17,9 +15,11 @@ import {
   View,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
-import { captureRef } from "react-native-view-shot";
+import QRCode from "react-native-qrcode-svg";
 
 import { BASE_URL, TOKEN_KEY } from "@/lib/api";
+import { confirmDialog, showAlert } from "@/lib/alerts";
+import { saveTicketPdf } from "@/lib/ticketPdf";
 import RatingScreen, { type RatingData } from "../tiket/rating";
 import RefundList, {
   RefundForm,
@@ -95,6 +95,10 @@ type Ticket = {
   photos?: string[];
   /** Diisi jika tiket ini sudah ditransfer ke pengguna lain. */
   transferredTo?: string;
+  /** Diisi jika ada permintaan transfer yang masih menunggu jawaban penerima. */
+  transferPendingTo?: string;
+  /** True jika tiket sudah di-scan oleh admin saat check-in. */
+  used?: boolean;
 };
 
 const INITIAL_TRANSFERS: TransferRecord[] = [
@@ -240,6 +244,7 @@ function mapApiTicket(raw: any): Ticket {
   const pending = !isPaid && !isRejected && states.length > 0;
 
   const transferredTo = pick(r, ["transferred_to_name", "transferredTo"]);
+  const transferPendingTo = pick(r, ["transfer_pending_to", "transferPendingTo"]);
   const eventId = String(raw?.event?.id ?? raw?.eventId ?? raw?.event_id ?? "");
   // "bukti" ada di data tapi kosong = bukti bayar belum pernah diunggah
   const noProof = "bukti" in r && !pick(r, ["bukti", "bukti_bayar", "proof"]);
@@ -268,9 +273,11 @@ function mapApiTicket(raw: any): Ticket {
     status: done || isRejected ? "done" : "active",
     pending: !done && pending,
     rejected: isRejected,
+    used: ts === "used",
     eventId: eventId || undefined,
     abandoned: !done && pending && noProof,
     transferredTo: transferredTo ? String(transferredTo) : ts === "transferred" ? "pengguna lain" : undefined,
+    transferPendingTo: transferPendingTo ? String(transferPendingTo) : undefined,
   };
 }
 
@@ -335,96 +342,17 @@ function buildTicketsFromOrder(p: OrderParams): Ticket[] {
 }
 
 /* =====================================================================
- * QR CODE (placeholder visual)
- * Tampilan saja, belum bisa dipindai. Untuk QR sungguhan:
- *   npx expo install react-native-qrcode-svg react-native-svg
- *   <QRCode value={ticket.code} size={132} />
+ * QR CODE ASLI (bisa dipindai oleh scanner admin)
  * ===================================================================== */
 
-function hashSeed(s: string) {
-  let h = 2166136261;
-  for (let i = 0; i < s.length; i++) {
-    h ^= s.charCodeAt(i);
-    h = Math.imul(h, 16777619);
-  }
-  return h >>> 0;
-}
-
-function rng(seed: number) {
-  return () => {
-    seed |= 0;
-    seed = (seed + 0x6d2b79f5) | 0;
-    let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
-}
-
-function buildQR(value: string, size = 25) {
-  const rand = rng(hashSeed(value));
-  const m: boolean[][] = Array.from({ length: size }, () =>
-    Array.from({ length: size }, () => rand() > 0.5)
-  );
-  const finder = (r0: number, c0: number) => {
-    for (let r = -1; r <= 7; r++) {
-      for (let c = -1; c <= 7; c++) {
-        const rr = r0 + r;
-        const cc = c0 + c;
-        if (rr < 0 || cc < 0 || rr >= size || cc >= size) continue;
-        const inside = r >= 0 && r <= 6 && c >= 0 && c <= 6;
-        if (!inside) {
-          m[rr][cc] = false;
-          continue;
-        }
-        const ring = r === 0 || r === 6 || c === 0 || c === 6;
-        const core = r >= 2 && r <= 4 && c >= 2 && c <= 4;
-        m[rr][cc] = ring || core;
-      }
-    }
-  };
-  finder(0, 0);
-  finder(0, size - 7);
-  finder(size - 7, 0);
-  return m;
-}
-
-function QRPlaceholder({ value, box = 132 }: { value: string; box?: number }) {
-  const m = useMemo(() => buildQR(value), [value]);
-  const cell = box / m.length;
-
-  const runs: ReactElement[] = [];
-  m.forEach((row, r) => {
-    let start = -1;
-    row.forEach((on, c) => {
-      if (on && start < 0) start = c;
-      const last = c === row.length - 1;
-      if (start >= 0 && (!on || last)) {
-        const end = on ? c + 1 : c;
-        runs.push(
-          <View
-            key={`${r}-${start}`}
-            style={{
-              position: "absolute",
-              left: start * cell,
-              top: r * cell,
-              width: (end - start) * cell,
-              height: cell,
-              backgroundColor: COLORS.ink,
-            }}
-          />
-        );
-        start = -1;
-      }
-    });
-  });
-
+function TicketQRCode({ value, box = 132 }: { value: string; box?: number }) {
   return (
     <View
-      style={{ width: box, height: box, backgroundColor: COLORS.white }}
+      style={{ width: box, height: box, backgroundColor: COLORS.white, alignItems: "center", justifyContent: "center" }}
       accessible
       accessibilityLabel={`QR code tiket ${value}`}
     >
-      {runs}
+      <QRCode value={value || "ENCORE"} size={box} color={COLORS.ink} backgroundColor={COLORS.white} />
     </View>
   );
 }
@@ -602,16 +530,17 @@ export default function TiketScreen() {
         };
       });
 
-      // tiket yang sudah ditransfer (tersimpan di HP) langsung masuk Riwayat
-      const sent = await readTransferred();
-      const withTransfer = fromServer.map((t) =>
-        sent[t.id]
-          ? { ...t, status: "done" as const, pending: false, transferredTo: sent[t.id] }
-          : t
-      );
+      // Sinkronkan status transfer dengan server (hanya tandai selesai jika benar-benar 'transferred' di server)
+      const withTransfer = fromServer.map((t) => {
+        if (t.transferredTo) {
+          saveTransferred(t.id, t.transferredTo);
+          return { ...t, status: "done" as const, pending: false };
+        }
+        return t;
+      });
 
       // tiket sementara tetap tampil selama pesanannya belum ada di data server;
-      // data lokal (rating, transfer) dipertahankan saat dimuat ulang
+      // data lokal (rating) dipertahankan saat dimuat ulang
       setTickets((prev) => {
         const old = new Map(prev.map((t) => [t.id, t]));
         const merged = withTransfer.map((t) => {
@@ -622,8 +551,7 @@ export default function TiketScreen() {
             rating: o.rating,
             review: o.review,
             photos: o.photos,
-            transferredTo: o.transferredTo ?? t.transferredTo,
-            status: o.transferredTo || o.rating ? ("done" as const) : t.status,
+            status: o.rating ? ("done" as const) : t.status,
           };
         });
         return [...prev.filter((t) => t.orderId && !serverOrders.has(t.orderId)), ...merged];
@@ -690,7 +618,7 @@ export default function TiketScreen() {
 
     loadTickets();
 
-    Alert.alert(
+    showAlert(
       "Bukti terkirim",
       "Pembayaranmu sedang diverifikasi admin. Tiketmu sudah muncul di sini."
     );
@@ -698,14 +626,12 @@ export default function TiketScreen() {
   }, [params.newOrder]);
 
   function sendTransfer(data: TransferData) {
-    // TODO: kirim transfer ke API kamu (data.contact = email / nomor HP penerima)
-    // Setelah dikirim, tiket otomatis pindah ke Riwayat (status "done") dan statusnya
-    // disimpan di HP supaya tidak kembali ke Aktif saat data dimuat ulang.
-    if (transferId) saveTransferred(transferId, data.name);
+    // Permintaan transfer sudah dikirim ke server oleh TransferForm.
+    // Tiket tetap aktif sampai penerima menekan "Terima", lalu tampil status menunggu konfirmasi.
     setTickets((all) =>
       all.map((t) =>
         t.id === transferId
-          ? { ...t, status: "done", pending: false, transferredTo: data.name }
+          ? { ...t, transferPendingTo: data.name }
           : t
       )
     );
@@ -715,13 +641,14 @@ export default function TiketScreen() {
     ]);
     setTransferId(null);
     setSelectedId(null);
-    setTab("done");
-    Alert.alert("Transfer terkirim", `Tiket dikirim ke ${data.name}. Tiket ini sekarang ada di Riwayat.`);
+    showAlert(
+      "Permintaan transfer terkirim",
+      `Notifikasi transfer sudah dikirim ke ${data.name}. Tiket akan berpindah otomatis setelah ${data.name} menerimanya.`
+    );
+    loadTickets(true);
   }
 
   function submitReview(data: RatingData) {
-    // TODO: kirim review (dan unggah foto) ke API kamu
-    // Setelah review terkirim, tiket otomatis pindah ke Riwayat (status "done").
     setTickets((all) =>
       all.map((t) =>
         t.id === ratingId
@@ -732,7 +659,7 @@ export default function TiketScreen() {
     setRatingId(null);
     setSelectedId(null);
     setTab("done");
-    Alert.alert("Terima kasih!", "Review terkirim. Tiket ini sekarang ada di Riwayat.");
+    showAlert("Terima kasih!", "Review terkirim. Tiket ini sekarang ada di Riwayat.");
   }
 
   async function submitRefund(data: RefundData) {
@@ -740,7 +667,7 @@ export default function TiketScreen() {
     const ticket = refundTicket;
     const orderId = Number(ticket.orderId);
     if (!Number.isInteger(orderId) || orderId < 1) {
-      Alert.alert("Pengajuan gagal", "Pesanan belum tersinkron dengan server. Tarik ke bawah untuk memuat ulang, lalu coba lagi.");
+      showAlert("Pengajuan gagal", "Pesanan belum tersinkron dengan server. Tarik ke bawah untuk memuat ulang, lalu coba lagi.");
       return;
     }
     try {
@@ -752,14 +679,14 @@ export default function TiketScreen() {
         }),
       });
     } catch (e: any) {
-      Alert.alert("Pengajuan gagal", e?.message ?? "Coba lagi.");
+      showAlert("Pengajuan gagal", e?.message ?? "Coba lagi.");
       return;
     }
     await loadRefunds();
     setRefundId(null);
     setSelectedId(null);
     setRefundOpen(true);
-    Alert.alert(
+    showAlert(
       "Pengajuan terkirim",
       "Refund menunggu verifikasi admin. Kamu bisa memantaunya di Status Refund."
     );
@@ -769,7 +696,7 @@ export default function TiketScreen() {
     try {
       await authFetch(`${MY_REFUND_PATH}/${id}`, { method: "DELETE" });
     } catch (e: any) {
-      Alert.alert("Gagal membatalkan", e?.message ?? "Coba lagi.");
+      showAlert("Gagal membatalkan", e?.message ?? "Coba lagi.");
       return;
     }
     setRefunds((all) => all.filter((x) => x.id !== id));
@@ -778,20 +705,14 @@ export default function TiketScreen() {
   // Hanya tiket di Riwayat (status "done") yang boleh dihapus.
   function confirmDelete(ticket: Ticket) {
     if (ticket.status !== "done") return;
-    Alert.alert(
+    confirmDialog(
       "Hapus dari riwayat?",
       `Tiket "${ticket.title}" akan dihapus dari riwayat dan tidak bisa dikembalikan.`,
-      [
-        { text: "Batal", style: "cancel" },
-        {
-          text: "Hapus",
-          style: "destructive",
-          onPress: () => {
-            setTickets((all) => all.filter((t) => t.id !== ticket.id));
-            setSelectedId((cur) => (cur === ticket.id ? null : cur));
-          },
-        },
-      ]
+      () => {
+        setTickets((all) => all.filter((t) => t.id !== ticket.id));
+        setSelectedId((cur) => (cur === ticket.id ? null : cur));
+      },
+      { confirmText: "Hapus", cancelText: "Batal", destructive: true }
     );
   }
 
@@ -871,79 +792,84 @@ export default function TiketScreen() {
           {/* Daftar */}
           <View style={styles.list}>
             {list.map((t) => (
-              <Pressable
-                key={t.id}
-                style={({ pressed }) => [styles.card, pressed && styles.pressed]}
-                onPress={() => setSelectedId(t.id)}
-                accessibilityRole="button"
-                accessibilityLabel={`Tiket ${t.title}, ${t.date}, ${t.category}`}
-              >
-                <View style={styles.dateBox}>
-                  {!!t.image && (
-                    <>
-                      <Image source={{ uri: t.image }} style={StyleSheet.absoluteFill} resizeMode="cover" />
-                      <View style={[StyleSheet.absoluteFill, styles.posterShade]} />
-                    </>
-                  )}
-                  <Text style={[styles.dateDay, !!t.image && styles.onPoster]}>{t.day}</Text>
-                  <Text style={[styles.dateMonth, !!t.image && styles.onPoster]}>{t.month}</Text>
-                </View>
-
-                <View style={styles.cardBody}>
-                  <Text style={styles.cardLabel}>TIKET KONSER</Text>
-                  <Text style={styles.cardTitle} numberOfLines={2}>
-                    {t.title}
-                  </Text>
-                  <View style={styles.cardRow}>
-                    <Ionicons name="location-outline" size={14} color={COLORS.muted} />
-                    <Text style={styles.cardMeta} numberOfLines={1}>
-                      {t.venue}
-                    </Text>
-                  </View>
-                  <View style={styles.cardRow}>
-                    <Ionicons name="time-outline" size={14} color={COLORS.muted} />
-                    <Text style={styles.cardMeta}>{t.time}</Text>
-                  </View>
-                  <View style={styles.cardRow}>
-                    <Ionicons name="ticket-outline" size={14} color={COLORS.muted} />
-                    <Text style={styles.cardMeta} numberOfLines={1}>
-                      {t.seat}
-                    </Text>
+              <View key={t.id} style={styles.card}>
+                <Pressable
+                  style={({ pressed }) => [styles.cardMain, pressed && styles.pressed]}
+                  onPress={() => setSelectedId(t.id)}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Tiket ${t.title}, ${t.date}, ${t.category}`}
+                >
+                  <View style={styles.dateBox}>
+                    {!!t.image && (
+                      <>
+                        <Image source={{ uri: t.image }} style={StyleSheet.absoluteFill} resizeMode="cover" />
+                        <View style={[StyleSheet.absoluteFill, styles.posterShade]} />
+                      </>
+                    )}
+                    <Text style={[styles.dateDay, !!t.image && styles.onPoster]}>{t.day}</Text>
+                    <Text style={[styles.dateMonth, !!t.image && styles.onPoster]}>{t.month}</Text>
                   </View>
 
-                  <View style={styles.cardFoot}>
-                    <View style={styles.pill}>
-                      <Text style={styles.pillText}>{t.category}</Text>
-                    </View>
-                    <View
-                      style={[
-                        styles.status,
-                        t.status === "done" && styles.statusDone,
-                        t.status === "active" && (t.pending || t.refundRequested) && styles.statusPending,
-                      ]}
-                    >
-                      <Text
-                        style={[
-                          styles.statusText,
-                          t.status === "done" && styles.statusTextDone,
-                          t.status === "active" && (t.pending || t.refundRequested) && styles.statusTextPending,
-                        ]}
-                      >
-                        {t.status === "active"
-                          ? t.refundRequested
-                            ? "Refund menunggu verifikasi"
-                            : t.pending
-                              ? "Menunggu verifikasi"
-                              : "Aktif"
-                          : t.rejected
-                            ? "Pembayaran ditolak"
-                            : t.transferredTo
-                              ? "Ditransfer"
-                              : "Selesai"}
+                  <View style={styles.cardBody}>
+                    <Text style={styles.cardLabel}>TIKET KONSER</Text>
+                    <Text style={styles.cardTitle} numberOfLines={2}>
+                      {t.title}
+                    </Text>
+                    <View style={styles.cardRow}>
+                      <Ionicons name="location-outline" size={14} color={COLORS.muted} />
+                      <Text style={styles.cardMeta} numberOfLines={1}>
+                        {t.venue}
                       </Text>
                     </View>
+                    <View style={styles.cardRow}>
+                      <Ionicons name="time-outline" size={14} color={COLORS.muted} />
+                      <Text style={styles.cardMeta}>{t.time}</Text>
+                    </View>
+                    <View style={styles.cardRow}>
+                      <Ionicons name="ticket-outline" size={14} color={COLORS.muted} />
+                      <Text style={styles.cardMeta} numberOfLines={1}>
+                        {t.seat}
+                      </Text>
+                    </View>
+
+                    <View style={styles.cardFoot}>
+                      <View style={styles.pill}>
+                        <Text style={styles.pillText}>{t.category}</Text>
+                      </View>
+                      <View
+                        style={[
+                          styles.status,
+                          t.status === "done" && styles.statusDone,
+                          t.status === "active" && (t.pending || t.refundRequested || t.transferPendingTo) && styles.statusPending,
+                        ]}
+                      >
+                        <Text
+                          style={[
+                            styles.statusText,
+                            t.status === "done" && styles.statusTextDone,
+                            t.status === "active" && (t.pending || t.refundRequested || t.transferPendingTo) && styles.statusTextPending,
+                          ]}
+                        >
+                          {t.status === "active"
+                            ? t.refundRequested
+                              ? "Refund menunggu verifikasi"
+                              : t.transferPendingTo
+                                ? `Transfer ke ${t.transferPendingTo}`
+                                : t.pending
+                                  ? "Menunggu verifikasi"
+                                  : "Aktif"
+                            : t.used
+                              ? "Sudah Dipakai"
+                              : t.rejected
+                                ? "Pembayaran ditolak"
+                                : t.transferredTo
+                                  ? "Ditransfer"
+                                  : "Selesai"}
+                        </Text>
+                      </View>
+                    </View>
                   </View>
-                </View>
+                </Pressable>
 
                 {t.status === "done" ? (
                   <Pressable
@@ -956,9 +882,16 @@ export default function TiketScreen() {
                     <Ionicons name="trash-outline" size={18} color={COLORS.error} />
                   </Pressable>
                 ) : (
-                  <Ionicons name="chevron-forward" size={18} color={COLORS.placeholder} />
+                  <Pressable
+                    onPress={() => setSelectedId(t.id)}
+                    hitSlop={8}
+                    accessibilityRole="button"
+                    accessibilityLabel={`Lihat detail tiket ${t.title}`}
+                  >
+                    <Ionicons name="chevron-forward" size={18} color={COLORS.placeholder} />
+                  </Pressable>
                 )}
-              </Pressable>
+              </View>
             ))}
 
             {list.length === 0 && loading && (
@@ -1084,6 +1017,12 @@ const styles = StyleSheet.create({
     shadowOffset: { width: 0, height: 5 },
     elevation: 4,
   },
+  cardMain: {
+    flex: 1,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 14,
+  },
   dateBox: {
     width: 62,
     height: 80,
@@ -1151,37 +1090,36 @@ function ETicket({
   // Refund sedang menunggu verifikasi admin (hanya relevan untuk tiket yang masih aktif)
   const refunding = !!ticket.refundRequested && !done;
 
-  // Foto tiket hanya untuk tiket yang pembayarannya sudah diterima (bukan menunggu / ditolak / ditransfer / refund diproses)
-  const canDownload = !ticket.pending && !ticket.rejected && !ticket.transferredTo && !refunding;
+  // PDF tiket hanya untuk tiket aktif yang pembayarannya sudah diterima (bukan menunggu / ditolak / ditransfer / dipakai / refund diproses)
+  const canDownload = !ticket.pending && !ticket.rejected && !ticket.transferredTo && !ticket.used && !refunding;
 
   const shotRef = useRef<View>(null);
   const [saving, setSaving] = useState(false);
 
-  /** Ambil gambar dari tampilan tiket lalu buka menu bagikan/simpan bawaan HP. */
-  async function saveAsPhoto() {
+  /** Buat & simpan file PDF E-Ticket (mendukung Web download langsung dan Native Share sheet). */
+  async function saveAsPdf() {
     if (saving || !canDownload) return;
     setSaving(true);
     try {
-      const uri = await captureRef(shotRef, {
-        format: "png",
-        quality: 1,
-        result: "tmpfile",
+      await saveTicketPdf({
+        code: ticket.code,
+        invoice: ticket.invoice,
+        title: ticket.title,
+        subtitle: ticket.subtitle,
+        date: ticket.date,
+        time: ticket.time,
+        venue: ticket.venue,
+        area: ticket.area,
+        category: ticket.category,
+        seat: ticket.seat,
+        holder: ticket.holder,
       });
-
-      if (!(await Sharing.isAvailableAsync())) {
-        Alert.alert("Tidak didukung", "Perangkat ini tidak mendukung menu bagikan.");
-        return;
+      if (Platform.OS === "web") {
+        showAlert("PDF berhasil diunduh", `Tiket ${ticket.invoice} sudah disimpan sebagai file PDF.`);
       }
-
-      // Di menu ini pilih "Simpan ke galeri / Foto / File", atau kirim lewat WhatsApp dll.
-      await Sharing.shareAsync(uri, {
-        mimeType: "image/png",
-        UTI: "public.png",
-        dialogTitle: `Tiket ${ticket.title}`,
-      });
     } catch (e: any) {
-      console.error("Simpan tiket gagal:", e);
-      Alert.alert("Gagal menyimpan", e?.message ?? "Coba lagi.");
+      console.error("Simpan PDF gagal:", e);
+      showAlert("Gagal menyimpan PDF", e?.message ?? "Coba lagi.");
     } finally {
       setSaving(false);
     }
@@ -1224,23 +1162,25 @@ function ETicket({
 
             <View style={d.top}>
               <Text style={d.scan}>
-                {ticket.rejected
-                  ? "PEMBAYARAN DITOLAK"
-                  : ticket.transferredTo
-                    ? "TIKET SUDAH DITRANSFER"
-                    : refunding
-                      ? "REFUND MENUNGGU VERIFIKASI ADMIN"
-                      : ticket.pending
-                        ? "MENUNGGU VERIFIKASI ADMIN"
-                        : "PINDAI DI PINTU MASUK"}
+                {ticket.used
+                  ? "TIKET SUDAH DIGUNAKAN (CHECK-IN)"
+                  : ticket.rejected
+                    ? "PEMBAYARAN DITOLAK"
+                    : ticket.transferredTo
+                      ? "TIKET SUDAH DITRANSFER"
+                      : refunding
+                        ? "REFUND MENUNGGU VERIFIKASI ADMIN"
+                        : ticket.pending
+                          ? "MENUNGGU VERIFIKASI ADMIN"
+                          : "PINDAI DI PINTU MASUK"}
               </Text>
               <View
                 style={[
                   d.qrFrame,
-                  (!!ticket.transferredTo || !!ticket.pending || !!ticket.rejected || refunding) && d.qrOff,
+                  (!!ticket.used || !!ticket.transferredTo || !!ticket.pending || !!ticket.rejected || refunding) && d.qrOff,
                 ]}
               >
-                <QRPlaceholder value={ticket.code} />
+                <TicketQRCode value={ticket.code} />
               </View>
               <Text style={d.code}>ID: {ticket.code}</Text>
             </View>
@@ -1321,22 +1261,34 @@ function ETicket({
           </Pressable>
         ) : null}
 
-        {/* Simpan sebagai foto (hanya jika pembayaran sudah diterima) */}
+        {ticket.used && (
+          <Text style={d.note}>
+            Tiket ini sudah dipindai di pintu masuk dan tidak dapat digunakan atau dipindai lagi.
+          </Text>
+        )}
+
+        {ticket.transferPendingTo && !ticket.transferredTo && (
+          <Text style={d.note}>
+            Menunggu konfirmasi transfer dari {ticket.transferPendingTo}. Tiket akan berpindah otomatis setelah diterima.
+          </Text>
+        )}
+
+        {/* Simpan sebagai PDF (hanya jika pembayaran sudah diterima dan belum dipakai) */}
         {canDownload && (
           <Pressable
             style={({ pressed }) => [d.primary, pressed && d.pressed, saving && d.primaryBusy]}
-            onPress={saveAsPhoto}
+            onPress={saveAsPdf}
             disabled={saving}
             accessibilityRole="button"
             accessibilityState={{ disabled: saving, busy: saving }}
-            accessibilityLabel="Simpan tiket sebagai foto"
+            accessibilityLabel="Simpan tiket sebagai PDF"
           >
             {saving ? (
               <ActivityIndicator color={COLORS.white} />
             ) : (
               <>
-                <Ionicons name="image-outline" size={17} color={COLORS.white} />
-                <Text style={d.primaryText}>Simpan / Bagikan Tiket (Foto)</Text>
+                <Ionicons name="document-text-outline" size={17} color={COLORS.white} />
+                <Text style={d.primaryText}>Simpan Tiket (PDF)</Text>
               </>
             )}
           </Pressable>
@@ -1355,17 +1307,19 @@ function ETicket({
           </Pressable>
         )}
 
-        {/* Transfer & Ajukan Refund disembunyikan selama refund menunggu verifikasi admin */}
-        {!done && !refunding && (
+        {/* Transfer & Ajukan Refund hanya untuk tiket aktif yang sudah lunas dan tidak sedang menunggu transfer/refund */}
+        {!done && !refunding && !ticket.pending && !ticket.rejected && (
           <>
-            <Pressable
-              style={({ pressed }) => [d.secondary, pressed && d.pressed]}
-              onPress={onTransfer}
-              accessibilityRole="button"
-            >
-              <Ionicons name="paper-plane-outline" size={16} color={COLORS.brand} />
-              <Text style={d.secondaryText}>Transfer Tiket</Text>
-            </Pressable>
+            {!ticket.transferPendingTo && (
+              <Pressable
+                style={({ pressed }) => [d.secondary, pressed && d.pressed]}
+                onPress={onTransfer}
+                accessibilityRole="button"
+              >
+                <Ionicons name="paper-plane-outline" size={16} color={COLORS.brand} />
+                <Text style={d.secondaryText}>Transfer Tiket</Text>
+              </Pressable>
+            )}
 
             <Pressable style={d.refund} hitSlop={8} onPress={onRefund} accessibilityRole="button">
               <Text style={d.refundText}>Ajukan Refund</Text>

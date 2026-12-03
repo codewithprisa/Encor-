@@ -6,12 +6,17 @@ import {
   getOrderById,
   updatePaymentStatus,
   konfirmasiPesanan,
+  scanTiket,
+  getScanRiwayat,
 } from "../controllers/orderController.js";
 
 const router = Router();
 
 // semua route pesanan di sini khusus admin
 router.use(authMiddleware, adminMiddleware);
+
+router.get("/scan/riwayat", getScanRiwayat);
+router.post("/scan", scanTiket);
 
 router.get("/", getOrders); // ?event=<eventId>&status=<Lunas|Menunggu|Gagal|Kedaluwarsa|Refund>&q=<invoice/nama/email>
 router.get("/:id", getOrderById);

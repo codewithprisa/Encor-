@@ -2,7 +2,6 @@ import { Ionicons } from "@expo/vector-icons";
 import * as ImagePicker from "expo-image-picker";
 import { useState } from "react";
 import {
-  Alert,
   Image,
   KeyboardAvoidingView,
   Platform,
@@ -14,6 +13,7 @@ import {
   View,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
+import { showAlert } from "@/lib/alerts";
 
 /* =====================================================================
  * TEMA (sama dengan halaman login)
@@ -83,7 +83,7 @@ export default function RatingScreen({
       if (res.canceled) return;
       setPhotos((cur) => [...cur, ...res.assets.map((a) => a.uri)].slice(0, MAX_PHOTOS));
     } catch {
-      Alert.alert("Gagal membuka galeri", "Pastikan aplikasi punya izin mengakses foto.");
+      showAlert("Gagal membuka galeri", "Pastikan aplikasi punya izin mengakses foto.");
     }
   }
 

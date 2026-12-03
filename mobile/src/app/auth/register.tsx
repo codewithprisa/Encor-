@@ -15,6 +15,8 @@ import {
   View,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
+import { API_URL, BASE_URL } from "@/lib/api";
+import { showAlert } from "@/lib/alerts";
 
 const COLORS = {
   background: "#FFF7ED",
@@ -28,8 +30,6 @@ const COLORS = {
   error: "#C4372D",
 };
 
-// Ganti IP ini jika IPv4 laptop berubah.
-const API_URL = "http://192.168.18.13:3001";
 const TIMEOUT_MS = 15000;
 
 const LOGO = require("../../components/assets/images/logo.encore.png");
@@ -41,7 +41,7 @@ const SERIF = Platform.select({
 });
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-const PHONE_RE = /^(\+62|62|0)8[0-9]{8,12}$/;
+const PHONE_RE = /^(\+62|62|0)8[0-9]{7,13}$/;
 const MIN_PASSWORD = 6;
 
 type Errors = {
@@ -128,7 +128,7 @@ export default function Register() {
     }, TIMEOUT_MS);
 
     try {
-      const url = `${API_URL}/api/auth/register`;
+      const url = `${BASE_URL}/auth/register`;
 
       console.log("REGISTER URL:", url);
 
@@ -164,19 +164,21 @@ export default function Register() {
 
       setErrors({});
 
-      router.replace("/auth/login");
+      showAlert(
+        "Pendaftaran berhasil",
+        "Akun kamu sudah dibuat. Silakan masuk dengan email dan kata sandi barumu.",
+        () => router.replace("/auth/login")
+      );
     } catch (error: any) {
       console.error("REGISTER ERROR:", error);
 
       if (error?.name === "AbortError") {
         setErrors({
-          form:
-            "Koneksi ke server terlalu lama. Periksa jaringan dan alamat IP.",
+          form: `Server tidak merespons (${API_URL}). Pastikan backend menyala dan jaringan terhubung.`,
         });
       } else {
         setErrors({
-          form:
-            "Tidak dapat terhubung ke server. Periksa IP laptop, Wi-Fi, dan backend.",
+          form: `Tidak dapat terhubung ke server (${API_URL}). Pastikan backend menyala.`,
         });
       }
     } finally {

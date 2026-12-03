@@ -1,7 +1,6 @@
 import { Ionicons } from "@expo/vector-icons";
 import { useEffect, useState } from "react";
 import {
-  Alert,
   BackHandler,
   Image,
   KeyboardAvoidingView,
@@ -14,6 +13,7 @@ import {
   View,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
+import { confirmDialog } from "@/lib/alerts";
 
 /* =====================================================================
  * TEMA (sama dengan halaman login)
@@ -134,22 +134,18 @@ export function RefundForm({
       setError("Ceritakan alasanmu pada kolom detail tambahan.");
       return;
     }
-    Alert.alert(
+    confirmDialog(
       "Kirim pengajuan refund?",
       `Estimasi dana kembali ${rupiah(estimate)} setelah dipotong biaya admin 5%.`,
-      [
-        { text: "Batal", style: "cancel" },
-        {
-          text: "Kirim",
-          onPress: async () => {
-            setSending(true);
-            // TODO: panggil API pengajuan refund. Simulasi singkat:
-            await new Promise((r) => setTimeout(r, 700));
-            setSending(false);
-            onSubmit({ reason, detail: detail.trim() });
-          },
-        },
-      ]
+      async () => {
+        setSending(true);
+        try {
+          await Promise.resolve(onSubmit({ reason, detail: detail.trim() }));
+        } finally {
+          setSending(false);
+        }
+      },
+      { confirmText: "Kirim", cancelText: "Batal" }
     );
   }
 
@@ -301,17 +297,12 @@ export default function RefundList({
   const list = tab === "pending" ? pending : history;
 
   function confirmCancel(item: RefundRecord) {
-    Alert.alert("Batalkan pengajuan?", `Pengajuan refund untuk "${item.title}" akan dibatalkan.`, [
-      { text: "Tidak", style: "cancel" },
-      {
-        text: "Batalkan",
-        style: "destructive",
-        onPress: () => {
-          // TODO: batalkan pengajuan di API kamu
-          onCancel(item.id);
-        },
-      },
-    ]);
+    confirmDialog(
+      "Batalkan pengajuan?",
+      `Pengajuan refund untuk "${item.title}" akan dibatalkan.`,
+      () => onCancel(item.id),
+      { confirmText: "Batalkan", cancelText: "Tidak", destructive: true }
+    );
   }
 
   return (
