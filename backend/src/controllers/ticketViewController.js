@@ -88,25 +88,72 @@ function formatJam(rawTime, rawDate) {
   return "-";
 }
 
-async function fetchTicketByCode(kode) {
+async function fetchTicketByCode(kode, { consume = false } = {}) {
   const clean = String(kode ?? "").trim();
   if (!clean) return null;
 
-  const [[row]] = await db.query(
-    `SELECT oi.id AS item_id, oi.order_id, oi.ticket_status, oi.qr_code, oi.price,
-            o.invoice_number, o.payment_status, o.order_status,
-            u.name AS pemesan,
-            tt.ticket_name, tt.event_id,
-            s.section, s.row_name, s.seat_number
-       FROM order_items oi
-       JOIN orders o ON o.id = oi.order_id
-       JOIN users u ON u.id = o.user_id
-       JOIN ticket_types tt ON tt.id = oi.ticket_type_id
-       LEFT JOIN seats s ON s.id = oi.seat_id
-      WHERE oi.qr_code = ?
-      LIMIT 1`,
-    [clean]
-  );
+  let row = null;
+  let justCheckedIn = false;
+
+  if (consume) {
+    const conn = await db.getConnection();
+    try {
+      await conn.beginTransaction();
+      const [[locked]] = await conn.query(
+        `SELECT oi.id AS item_id, oi.order_id, oi.ticket_status, oi.qr_code, oi.price,
+                o.invoice_number, o.payment_status, o.order_status,
+                u.name AS pemesan,
+                tt.ticket_name, tt.event_id,
+                s.section, s.row_name, s.seat_number
+           FROM order_items oi
+           JOIN orders o ON o.id = oi.order_id
+           JOIN users u ON u.id = o.user_id
+           JOIN ticket_types tt ON tt.id = oi.ticket_type_id
+           LEFT JOIN seats s ON s.id = oi.seat_id
+          WHERE oi.qr_code = ?
+          LIMIT 1
+          FOR UPDATE`,
+        [clean]
+      );
+      if (locked) {
+        row = locked;
+        if (locked.payment_status === "paid" && locked.ticket_status === "active") {
+          const [upd] = await conn.query(
+            "UPDATE order_items SET ticket_status = 'used' WHERE id = ? AND ticket_status = 'active'",
+            [locked.item_id]
+          );
+          if (upd.affectedRows === 1) {
+            row = { ...locked, ticket_status: "used" };
+            justCheckedIn = true;
+          }
+        }
+      }
+      await conn.commit();
+    } catch (err) {
+      await conn.rollback();
+      throw err;
+    } finally {
+      conn.release();
+    }
+  } else {
+    const [[found]] = await db.query(
+      `SELECT oi.id AS item_id, oi.order_id, oi.ticket_status, oi.qr_code, oi.price,
+              o.invoice_number, o.payment_status, o.order_status,
+              u.name AS pemesan,
+              tt.ticket_name, tt.event_id,
+              s.section, s.row_name, s.seat_number
+         FROM order_items oi
+         JOIN orders o ON o.id = oi.order_id
+         JOIN users u ON u.id = o.user_id
+         JOIN ticket_types tt ON tt.id = oi.ticket_type_id
+         LEFT JOIN seats s ON s.id = oi.seat_id
+        WHERE oi.qr_code = ?
+        LIMIT 1`,
+      [clean]
+    );
+    row = found || null;
+  }
+
   if (!row) return null;
 
   const [[ev]] = await db.query("SELECT * FROM events WHERE id = ? LIMIT 1", [row.event_id]);
@@ -166,17 +213,29 @@ async function fetchTicketByCode(kode) {
     kursi: row.section ? `${row.section} ${row.row_name}-${row.seat_number}` : "Standing / Bebas",
     paymentStatus: row.payment_status,
     ticketStatus: row.ticket_status,
+    justCheckedIn,
   };
 }
 
 function getStatusInfo(t) {
+  if (t.justCheckedIn) {
+    return {
+      label: "SCAN KE-1 BERHASIL · TIKET VALID",
+      note: "Tiket terverifikasi untuk 1x masuk. QR code ini sekarang otomatis HANGUS dan tidak dapat di-scan lagi.",
+      bg: "#DCFCE7",
+      fg: "#166534",
+      dot: "#16A34A",
+      voided: false,
+    };
+  }
   if (t.ticketStatus === "used") {
     return {
-      label: "SUDAH DIPAKAI (CHECK-IN)",
-      note: "Tiket ini sudah dipindai di pintu masuk dan tidak dapat digunakan lagi.",
+      label: "TIKET HANGUS · SUDAH PERNAH DI-SCAN",
+      note: "Tiket ini sudah pernah di-scan sebelumnya dan dinyatakan HANGUS. Tidak dapat digunakan atau di-scan ulang!",
       bg: "#FEE2E2",
-      fg: "#B91C1C",
+      fg: "#991B1B",
       dot: "#DC2626",
+      voided: true,
     };
   }
   if (t.ticketStatus === "transferred") {
@@ -186,15 +245,17 @@ function getStatusInfo(t) {
       bg: "#E5E7EB",
       fg: "#374151",
       dot: "#6B7280",
+      voided: true,
     };
   }
   if (t.paymentStatus === "paid" && t.ticketStatus === "active") {
     return {
       label: "TIKET VALID & AKTIF",
-      note: "Tiket resmi Encoré. Tunjukkan halaman ini kepada petugas di pintu masuk.",
+      note: "Tiket resmi Encoré. Berlaku untuk 1 kali scan di pintu masuk.",
       bg: "#DCFCE7",
       fg: "#166534",
       dot: "#16A34A",
+      voided: false,
     };
   }
   if (t.paymentStatus === "pending") {
@@ -204,14 +265,16 @@ function getStatusInfo(t) {
       bg: "#FEF3C7",
       fg: "#92400E",
       dot: "#D97706",
+      voided: false,
     };
   }
   return {
-    label: "TIDAK BERLAKU",
+    label: "TIKET HANGUS / TIDAK BERLAKU",
     note: "Tiket telah dibatalkan, ditolak, atau di-refund.",
     bg: "#FEE2E2",
     fg: "#B91C1C",
     dot: "#DC2626",
+    voided: true,
   };
 }
 
@@ -229,11 +292,27 @@ export const getPublicTicketJson = async (req, res) => {
   }
 };
 
-/* GET /tiket/:kode — Halaman E-Ticket saat QR code dipindai dari Google Lens / Kamera HP */
+/* GET /tiket/:kode — Halaman E-Ticket saat QR code dipindai (1x scan saja, scan berikutnya hangus) */
 export const renderPublicTicketPage = async (req, res) => {
   try {
-    const t = await fetchTicketByCode(req.params.kode);
+    const purpose = String(
+      req.get("purpose") || req.get("sec-purpose") || req.get("x-purpose") || ""
+    ).toLowerCase();
+    const ua = String(req.get("user-agent") || "");
+    const isPrefetch =
+      req.method !== "GET" ||
+      purpose.includes("prefetch") ||
+      purpose.includes("preview") ||
+      String(req.get("x-moz") || "").toLowerCase() === "prefetch";
+    const isBot =
+      /(googlebot|adsbot|bingbot|whatsapp|telegrambot|facebookexternalhit|twitterbot|slackbot|discordbot|preview)/i.test(
+        ua
+      );
+
+    const t = await fetchTicketByCode(req.params.kode, { consume: !isPrefetch && !isBot });
     res.setHeader("Content-Type", "text/html; charset=utf-8");
+    res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate, private");
+    res.setHeader("Pragma", "no-cache");
 
     if (!t) {
       return res.status(404).send(`<!DOCTYPE html>
@@ -372,15 +451,30 @@ export const renderPublicTicketPage = async (req, res) => {
       word-break: break-all;
     }
     .stripe { height: 7px; background: #A1BFD1; }
+    .void-stamp {
+      margin-top: 12px;
+      display: inline-block;
+      border: 3px solid #DC2626;
+      color: #DC2626;
+      font-weight: 900;
+      font-size: 20px;
+      letter-spacing: 3px;
+      padding: 4px 16px;
+      border-radius: 8px;
+      transform: rotate(-3deg);
+    }
+    .card.voided .body { opacity: 0.55; }
+    .card.voided .stripe { background: #DC2626; }
   </style>
 </head>
 <body>
   <main class="wrap">
     <div class="brand">Encoré<span>E-TICKET RESMI</span></div>
-    <section class="card">
+    <section class="card ${st.voided ? "voided" : ""}">
       ${posterUrl ? `<img class="poster" src="${escapeHtml(posterUrl)}" alt="${escapeHtml(t.event)}" />` : ""}
       <div class="status-wrap">
         <div class="pill"><span class="dot"></span>${escapeHtml(st.label)}</div>
+        ${st.voided ? `<div><span class="void-stamp">HANGUS</span></div>` : ""}
         <p class="status-note">${escapeHtml(st.note)}</p>
       </div>
       <div class="perf"><div class="dash"></div></div>

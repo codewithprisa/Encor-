@@ -639,7 +639,7 @@
         return res.status(409).json({
           valid: false,
           status: "ALREADY_USED",
-          message: "Tiket ini SUDAH PERNAH di-scan sebelumnya dan tidak dapat digunakan lagi.",
+          message: "TIKET HANGUS! Tiket ini sudah pernah di-scan sebelumnya dan tidak dapat digunakan atau di-scan lagi.",
           ticket,
         });
       }

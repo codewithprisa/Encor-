@@ -592,18 +592,18 @@ export default function TiketScreen() {
     }, [loadTickets, loadRefunds])
   );
 
-  // Selama ada tiket menunggu verifikasi atau refund yang diproses, cek ke server tiap 10 detik
+  // Pantau perubahan status tiket (pembayaran, refund, atau tiket baru saja di-scan -> hangus)
   const hasPending = tickets.some((t) => t.pending);
+  const hasActive = tickets.some((t) => t.status === "active");
   const hasRefundPending = pendingRefunds > 0;
   useEffect(() => {
-    if (!hasPending && !hasRefundPending) return;
+    if (!hasPending && !hasRefundPending && !hasActive && !selectedId) return;
     const id = setInterval(() => {
-      // saat refund diproses, tiket ikut dimuat ulang supaya pindah ke Riwayat begitu admin menyetujui
-      if (hasPending || hasRefundPending) loadTickets(true);
+      loadTickets(true);
       if (hasRefundPending) loadRefunds();
-    }, 10000);
+    }, selectedId ? 5000 : 10000);
     return () => clearInterval(id);
-  }, [hasPending, hasRefundPending, loadTickets, loadRefunds]);
+  }, [hasPending, hasRefundPending, hasActive, selectedId, loadTickets, loadRefunds]);
 
   // Pesanan baru dari halaman payment -> tampilkan dulu tiket sementara, lalu muat ulang dari server.
   useEffect(() => {
@@ -1170,7 +1170,7 @@ function ETicket({
             <View style={d.top}>
               <Text style={d.scan}>
                 {ticket.used
-                  ? "TIKET SUDAH DIGUNAKAN (CHECK-IN)"
+                  ? "TIKET HANGUS · SUDAH DI-SCAN"
                   : ticket.rejected
                     ? "PEMBAYARAN DITOLAK"
                     : ticket.transferredTo
@@ -1179,29 +1179,42 @@ function ETicket({
                         ? "REFUND MENUNGGU VERIFIKASI ADMIN"
                         : ticket.pending
                           ? "MENUNGGU VERIFIKASI ADMIN"
-                          : "PINDAI DI PINTU MASUK"}
+                          : "PINDAI DI PINTU MASUK (1X SCAN)"}
               </Text>
-              <View
-                style={[
-                  d.qrFrame,
-                  (!!ticket.used || !!ticket.transferredTo || !!ticket.pending || !!ticket.rejected || refunding) && d.qrOff,
-                ]}
-              >
-                <TicketQRCode
-                  value={formatTicketQrPayload({
-                    ...ticket,
-                    statusLabel: ticket.used
-                      ? "SUDAH DIPAKAI"
+              {ticket.used || ticket.transferredTo || ticket.pending || ticket.rejected || refunding ? (
+                <View style={d.qrLockedBox}>
+                  <Ionicons
+                    name={ticket.used || ticket.rejected ? "ban-outline" : "lock-closed-outline"}
+                    size={40}
+                    color={ticket.used || ticket.rejected ? COLORS.error : COLORS.muted}
+                  />
+                  <Text style={[d.qrLockedTitle, (ticket.used || ticket.rejected) && { color: COLORS.error }]}>
+                    {ticket.used
+                      ? "TIKET HANGUS"
                       : ticket.rejected
-                        ? "DITOLAK"
+                        ? "TIDAK BERLAKU"
                         : ticket.transferredTo
-                          ? `DITRANSFER KE ${ticket.transferredTo}`
-                          : ticket.pending
-                            ? "MENUNGGU VERIFIKASI"
-                            : "AKTIF",
-                  })}
-                />
-              </View>
+                          ? "SUDAH DITRANSFER"
+                          : "QR TERKUNCI"}
+                  </Text>
+                  <Text style={d.qrLockedSub}>
+                    {ticket.used
+                      ? "Tiket ini sudah dipindai 1 kali dan tidak dapat di-scan lagi."
+                      : ticket.transferredTo
+                        ? "QR lama sudah dinonaktifkan."
+                        : "QR aktif setelah disetujui admin."}
+                  </Text>
+                </View>
+              ) : (
+                <View style={d.qrFrame}>
+                  <TicketQRCode
+                    value={formatTicketQrPayload({
+                      ...ticket,
+                      statusLabel: "AKTIF",
+                    })}
+                  />
+                </View>
+              )}
               <Text style={d.code}>ID: {ticket.code}</Text>
             </View>
 
@@ -1396,6 +1409,19 @@ const d = StyleSheet.create({
     padding: 10,
     backgroundColor: COLORS.sand,
   },
+  qrLockedBox: {
+    marginTop: 14,
+    width: 176,
+    height: 168,
+    padding: 14,
+    borderRadius: 14,
+    backgroundColor: COLORS.sand,
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 6,
+  },
+  qrLockedTitle: { fontSize: 13, fontWeight: "800", letterSpacing: 1, color: COLORS.ink, textAlign: "center" },
+  qrLockedSub: { fontSize: 11, lineHeight: 15, color: COLORS.muted, textAlign: "center" },
   qrOff: { opacity: 0.3 },
   code: { fontSize: 12.5, color: COLORS.muted, marginTop: 14 },
 
