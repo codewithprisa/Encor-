@@ -111,8 +111,11 @@ export default function ScanPage() {
   const verifyCode = useCallback(
     async (rawCode: string) => {
       const text = rawCode.trim();
+      const urlMatch = /\/tiket\/([a-zA-Z0-9._-]+)/i.exec(text);
       const idMatch = /(?:^|\n|\r)\s*ID\s*:\s*([^\r\n]+)/i.exec(text);
-      const clean = (idMatch ? idMatch[1] : text.replace(/^id:\s*/i, "")).trim();
+      const clean = (
+        urlMatch ? decodeURIComponent(urlMatch[1]) : idMatch ? idMatch[1] : text.replace(/^id:\s*/i, "")
+      ).trim();
       if (!clean || verifying) return;
 
       const token = typeof window !== "undefined" ? localStorage.getItem("token") : null;

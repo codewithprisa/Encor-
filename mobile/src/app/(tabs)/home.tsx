@@ -1992,6 +1992,7 @@ function flatten(r: any, depth = 0, out: Record<string, any> = {}): Record<strin
 type ShotTicket = {
   id: string;
   code: string;
+  qrUrl?: string;
   invoice: string;
   title: string;
   subtitle: string;
@@ -2024,9 +2025,13 @@ function mapShotTicket(raw: any): ShotTicket {
 
   const ts = String(pickAny(r, ["statusTiket", "ticket_status", "status_tiket", "status"]) ?? "active").toLowerCase();
 
+  const code = String(pickAny(r, ["qr", "qr_code", "qrCode", "kode", "code"]) ?? `ENC-${rowId}`);
+  const serverQrUrl = pickAny(r, ["qrUrl", "qr_url"]);
+
   return {
     id: rowId,
-    code: String(pickAny(r, ["qr", "qr_code", "qrCode", "kode", "code"]) ?? `ENC-${rowId}`),
+    code,
+    qrUrl: serverQrUrl ? String(serverQrUrl) : `${ORIGIN}/tiket/${encodeURIComponent(code)}`,
     invoice: String(pickAny(r, ["invoice_number", "invoice", "no_invoice"]) ?? `ENC-${orderId || rowId}`),
     title,
     subtitle,
@@ -2125,6 +2130,7 @@ function TicketPhotoModal({
     try {
       await saveTicketPdf({
         code: ticket.code,
+        qrUrl: ticket.qrUrl,
         invoice: ticket.invoice,
         title: ticket.title,
         subtitle: ticket.subtitle,

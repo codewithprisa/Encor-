@@ -3,6 +3,7 @@ import fs from "fs";
 import path from "path";
 import { fileURLToPath } from "url";
 import db from "../config/db.js";
+import { resolvePublicOrigin } from "./ticketViewController.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -208,6 +209,8 @@ export const tiketSaya = async (req, res) => {
       rows.forEach((e) => events.set(e.id, e));
     }
 
+    const publicOrigin = await resolvePublicOrigin(req);
+
     const data = items.map((i) => {
       const e = events.get(i.event_id) || {};
       const tgl = ambil(e, [
@@ -221,6 +224,7 @@ export const tiketSaya = async (req, res) => {
         orderId: i.order_id,
         invoice: i.invoice_number,
         qr: i.qr_code,
+        qrUrl: i.qr_code ? `${publicOrigin}/tiket/${encodeURIComponent(i.qr_code)}` : null,
         kategori: i.ticket_name,
         kursi: i.section ? `${i.section} ${i.row_name}-${i.seat_number}` : null,
         jumlah: i.quantity,

@@ -8,6 +8,7 @@ const QRCodeLib = require("qrcode");
 
 export type TicketPdfInput = {
   code: string;
+  qrUrl?: string;
   invoice: string;
   title: string;
   subtitle?: string;
@@ -47,6 +48,7 @@ function cleanFilename(raw: string) {
  */
 export function formatTicketQrPayload(ticket: {
   code: string;
+  qrUrl?: string;
   invoice: string;
   title: string;
   date: string;
@@ -58,19 +60,10 @@ export function formatTicketQrPayload(ticket: {
   holder: string;
   statusLabel?: string;
 }) {
-  const lokasi = [ticket.venue || "-", ticket.area].filter(Boolean).join(", ");
-  return [
-    "ENCORE E-TICKET",
-    `Event: ${ticket.title || "-"}`,
-    `Jadwal: ${ticket.date || "-"} • ${ticket.time || "-"}`,
-    `Lokasi: ${lokasi}`,
-    `Pemesan: ${ticket.holder || "-"}`,
-    `Kategori: ${ticket.category || "-"}`,
-    `Kursi: ${ticket.seat || "-"}`,
-    `Invoice: ${ticket.invoice || "-"}`,
-    ...(ticket.statusLabel ? [`Status: ${ticket.statusLabel}`] : []),
-    `ID: ${ticket.code || ticket.invoice}`,
-  ].join("\n");
+  if (ticket.qrUrl) {
+    return ticket.qrUrl;
+  }
+  return ticket.code || ticket.invoice || "ENCORE";
 }
 
 /**

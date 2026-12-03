@@ -64,6 +64,8 @@ type Ticket = {
   abandoned?: boolean;
   /** Isi QR code & teks "ID: ..." */
   code: string;
+  /** URL halaman E-Ticket publik untuk dibuka saat scan Google Lens */
+  qrUrl?: string;
   invoice: string;
   title: string;
   subtitle: string;
@@ -249,10 +251,14 @@ function mapApiTicket(raw: any): Ticket {
   // "bukti" ada di data tapi kosong = bukti bayar belum pernah diunggah
   const noProof = "bukti" in r && !pick(r, ["bukti", "bukti_bayar", "proof"]);
 
+  const code = String(pick(r, ["qr", "qr_code", "qrCode", "kode", "code"]) ?? `ENC-${rowId}`);
+  const serverQrUrl = pick(r, ["qrUrl", "qr_url"]);
+
   return {
     id: rowId,
     orderId,
-    code: String(pick(r, ["qr", "qr_code", "qrCode", "kode", "code"]) ?? `ENC-${rowId}`),
+    code,
+    qrUrl: serverQrUrl ? String(serverQrUrl) : `${ORIGIN}/tiket/${encodeURIComponent(code)}`,
     invoice: String(pick(r, ["invoice_number", "invoice", "no_invoice"]) ?? `ENC-${orderId || rowId}`),
     title,
     subtitle,
@@ -1103,6 +1109,7 @@ function ETicket({
     try {
       await saveTicketPdf({
         code: ticket.code,
+        qrUrl: ticket.qrUrl,
         invoice: ticket.invoice,
         title: ticket.title,
         subtitle: ticket.subtitle,

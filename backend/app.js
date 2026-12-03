@@ -19,6 +19,7 @@ import profileRoutes from "./src/routes/profileRoutes.js";
 import wishlistRoutes from "./src/routes/wishlistRoutes.js";
 import akunRoutes from "./src/routes/akunRoutes.js";
 import transferRoutes, { userSearchRouter } from "./src/routes/transferRoutes.js";
+import { getPublicTicketJson, renderPublicTicketPage } from "./src/controllers/ticketViewController.js";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -53,6 +54,8 @@ app.use("/api/wishlist", wishlistRoutes);
 app.use("/api/akun", akunRoutes);
 app.use("/api/users/search", userSearchRouter);
 app.use("/api/transfer", transferRoutes);
+app.get("/api/tiket/:kode", getPublicTicketJson);
+app.get("/tiket/:kode", renderPublicTicketPage);
 
 const PORT = process.env.PORT || 3001;
 

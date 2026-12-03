@@ -552,6 +552,8 @@
 
   const cleanQrInput = (raw) => {
     const text = String(raw ?? "").trim();
+    const urlMatch = /\/tiket\/([a-zA-Z0-9._-]+)/i.exec(text);
+    if (urlMatch) return decodeURIComponent(urlMatch[1]).trim();
     const idMatch = /(?:^|\n|\r)\s*ID\s*:\s*([^\r\n]+)/i.exec(text);
     if (idMatch) return idMatch[1].trim();
     return text.replace(/^id:\s*/i, "").trim();
