@@ -114,20 +114,30 @@ async function fetchTicketByCode(kode) {
   let venueName = ev?.venue || ev?.venue_name || ev?.location || ev?.lokasi || "-";
   let venueCity = ev?.city || ev?.kota || ev?.area || "";
   if (ev?.venue_id) {
-    const [[vn]] = await db.query("SELECT name, city FROM venues WHERE id = ? LIMIT 1", [ev.venue_id]);
+    const [[vn]] = await db.query("SELECT venue_name, city FROM venues WHERE id = ? LIMIT 1", [ev.venue_id]);
     if (vn) {
-      venueName = vn.name || venueName;
+      venueName = vn.venue_name || venueName;
       venueCity = vn.city || venueCity;
     }
   }
 
-  const [artRows] = await db.query(
-    `SELECT a.name
-       FROM event_artists ea
-       JOIN artists a ON a.id = ea.artist_id
-      WHERE ea.event_id = ?`,
-    [row.event_id]
-  );
+  let artNames = [];
+  try {
+    const [artRows] = await db.query(
+      `SELECT a.artist_name AS name
+         FROM event_artists ea
+         JOIN artists a ON a.id = ea.artist_id
+        WHERE ea.event_id = ?`,
+      [row.event_id]
+    );
+    artNames = artRows.map((a) => a.name).filter(Boolean);
+  } catch {
+    // abaikan jika tabel event_artists tidak dipakai
+  }
+  if (artNames.length === 0 && ev?.artist_id) {
+    const [[ar]] = await db.query("SELECT artist_name AS name FROM artists WHERE id = ? LIMIT 1", [ev.artist_id]);
+    if (ar?.name) artNames = [ar.name];
+  }
 
   const rawPoster = ev?.poster || ev?.image || ev?.image_url || ev?.banner || "";
   const posterPath = rawPoster
@@ -146,7 +156,7 @@ async function fetchTicketByCode(kode) {
     invoice: row.invoice_number,
     pemesan: row.pemesan || "-",
     event: ev?.title || "Konser Encoré",
-    artis: artRows.map((a) => a.name).join(", ") || ev?.title || "",
+    artis: artNames.join(", ") || ev?.title || "",
     tanggal: formatTanggal(dateVal),
     jam: formatJam(timeVal, dateVal),
     venue: venueName,
