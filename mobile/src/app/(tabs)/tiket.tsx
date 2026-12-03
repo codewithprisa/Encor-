@@ -19,7 +19,7 @@ import QRCode from "react-native-qrcode-svg";
 
 import { BASE_URL, TOKEN_KEY } from "@/lib/api";
 import { confirmDialog, showAlert } from "@/lib/alerts";
-import { saveTicketPdf } from "@/lib/ticketPdf";
+import { formatTicketQrPayload, saveTicketPdf } from "@/lib/ticketPdf";
 import RatingScreen, { type RatingData } from "../tiket/rating";
 import RefundList, {
   RefundForm,
@@ -345,12 +345,12 @@ function buildTicketsFromOrder(p: OrderParams): Ticket[] {
  * QR CODE ASLI (bisa dipindai oleh scanner admin)
  * ===================================================================== */
 
-function TicketQRCode({ value, box = 132 }: { value: string; box?: number }) {
+function TicketQRCode({ value, box = 148 }: { value: string; box?: number }) {
   return (
     <View
       style={{ width: box, height: box, backgroundColor: COLORS.white, alignItems: "center", justifyContent: "center" }}
       accessible
-      accessibilityLabel={`QR code tiket ${value}`}
+      accessibilityLabel={`QR code tiket`}
     >
       <QRCode value={value || "ENCORE"} size={box} color={COLORS.ink} backgroundColor={COLORS.white} />
     </View>
@@ -1180,7 +1180,20 @@ function ETicket({
                   (!!ticket.used || !!ticket.transferredTo || !!ticket.pending || !!ticket.rejected || refunding) && d.qrOff,
                 ]}
               >
-                <TicketQRCode value={ticket.code} />
+                <TicketQRCode
+                  value={formatTicketQrPayload({
+                    ...ticket,
+                    statusLabel: ticket.used
+                      ? "SUDAH DIPAKAI"
+                      : ticket.rejected
+                        ? "DITOLAK"
+                        : ticket.transferredTo
+                          ? `DITRANSFER KE ${ticket.transferredTo}`
+                          : ticket.pending
+                            ? "MENUNGGU VERIFIKASI"
+                            : "AKTIF",
+                  })}
+                />
               </View>
               <Text style={d.code}>ID: {ticket.code}</Text>
             </View>

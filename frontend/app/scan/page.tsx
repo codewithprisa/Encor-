@@ -110,7 +110,9 @@ export default function ScanPage() {
 
   const verifyCode = useCallback(
     async (rawCode: string) => {
-      const clean = rawCode.trim().replace(/^id:\s*/i, "").trim();
+      const text = rawCode.trim();
+      const idMatch = /(?:^|\n|\r)\s*ID\s*:\s*([^\r\n]+)/i.exec(text);
+      const clean = (idMatch ? idMatch[1] : text.replace(/^id:\s*/i, "")).trim();
       if (!clean || verifying) return;
 
       const token = typeof window !== "undefined" ? localStorage.getItem("token") : null;

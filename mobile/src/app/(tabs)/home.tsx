@@ -24,7 +24,7 @@ import QRCode from "react-native-qrcode-svg";
 
 import { BASE_URL, TOKEN_KEY, api, imageUrl } from "@/lib/api";
 import { confirmDialog, showAlert } from "@/lib/alerts";
-import { saveTicketPdf } from "@/lib/ticketPdf";
+import { formatTicketQrPayload, saveTicketPdf } from "@/lib/ticketPdf";
 
 /* =====================================================================
  * TEMA (sama dengan halaman login)
@@ -2046,12 +2046,12 @@ function mapShotTicket(raw: any): ShotTicket {
 
 /* ---------- QR code asli (sama dengan halaman Tiket) ---------- */
 
-function QRPlaceholder({ value, box = 132 }: { value: string; box?: number }) {
+function QRPlaceholder({ value, box = 148 }: { value: string; box?: number }) {
   return (
     <View
       style={{ width: box, height: box, backgroundColor: COLORS.white, alignItems: "center", justifyContent: "center" }}
       accessible
-      accessibilityLabel={`QR code tiket ${value}`}
+      accessibilityLabel={`QR code tiket`}
     >
       <QRCode value={value || "ENCORE"} size={box} color={COLORS.ink} backgroundColor={COLORS.white} />
     </View>
@@ -2193,7 +2193,12 @@ function TicketPhotoModal({
                   <View style={tk.top}>
                     <Text style={tk.scan}>PINDAI DI PINTU MASUK</Text>
                     <View style={tk.qrFrame}>
-                      <QRPlaceholder value={ticket.code} />
+                      <QRPlaceholder
+                        value={formatTicketQrPayload({
+                          ...ticket,
+                          statusLabel: "AKTIF",
+                        })}
+                      />
                     </View>
                     <Text style={tk.code}>ID: {ticket.code}</Text>
                   </View>

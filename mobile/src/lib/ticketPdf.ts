@@ -41,6 +41,39 @@ function cleanFilename(raw: string) {
 }
 
 /**
+ * Format isi QR code agar ketika dipindai dengan Google Lens / kamera HP
+ * langsung menampilkan detail tiket, sekaligus tetap menyimpan ID unik
+ * untuk verifikasi & check-in sekali pakai di halaman Admin.
+ */
+export function formatTicketQrPayload(ticket: {
+  code: string;
+  invoice: string;
+  title: string;
+  date: string;
+  time: string;
+  venue: string;
+  area?: string;
+  category: string;
+  seat: string;
+  holder: string;
+  statusLabel?: string;
+}) {
+  const lokasi = [ticket.venue || "-", ticket.area].filter(Boolean).join(", ");
+  return [
+    "ENCORE E-TICKET",
+    `Event: ${ticket.title || "-"}`,
+    `Jadwal: ${ticket.date || "-"} • ${ticket.time || "-"}`,
+    `Lokasi: ${lokasi}`,
+    `Pemesan: ${ticket.holder || "-"}`,
+    `Kategori: ${ticket.category || "-"}`,
+    `Kursi: ${ticket.seat || "-"}`,
+    `Invoice: ${ticket.invoice || "-"}`,
+    ...(ticket.statusLabel ? [`Status: ${ticket.statusLabel}`] : []),
+    `ID: ${ticket.code || ticket.invoice}`,
+  ].join("\n");
+}
+
+/**
  * Membuat file E-Ticket PDF dengan QR code asli yang dapat dipindai admin,
  * lalu mengunduh di Web atau membuka sheet bagikan/simpan di Native.
  */
@@ -99,7 +132,8 @@ export async function saveTicketPdf(ticket: TicketPdfInput): Promise<void> {
   setFill(C.white);
   doc.rect(frameX + qrPad, frameY + qrPad, qrSize, qrSize, "F");
 
-  const qrValue = ticket.code || ticket.invoice || "ENCORE-TICKET";
+  const rawCode = ticket.code || ticket.invoice || "ENCORE-TICKET";
+  const qrValue = formatTicketQrPayload(ticket);
   const qrData = QRCodeLib.create(qrValue, { errorCorrectionLevel: "M" });
   const modules = qrData.modules;
   const count = modules.size;
@@ -118,7 +152,7 @@ export async function saveTicketPdf(ticket: TicketPdfInput): Promise<void> {
   doc.setFont("courier", "normal");
   doc.setFontSize(8.5);
   setText(C.muted);
-  doc.text(`ID: ${qrValue}`, PW / 2, frameY + frameSize + 7, { align: "center" });
+  doc.text(`ID: ${rawCode}`, PW / 2, frameY + frameSize + 7, { align: "center" });
 
   // Garis perforasi putus-putus + takikan kiri-kanan
   const perfY = frameY + frameSize + 15;

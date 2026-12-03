@@ -550,11 +550,12 @@
 
   /* ═══════════════ Scan & Check-in Tiket (Admin) ═══════════════ */
 
-  const cleanQrInput = (raw) =>
-    String(raw ?? "")
-      .trim()
-      .replace(/^id:\s*/i, "")
-      .trim();
+  const cleanQrInput = (raw) => {
+    const text = String(raw ?? "").trim();
+    const idMatch = /(?:^|\n|\r)\s*ID\s*:\s*([^\r\n]+)/i.exec(text);
+    if (idMatch) return idMatch[1].trim();
+    return text.replace(/^id:\s*/i, "").trim();
+  };
 
   function formatScanTicket(row) {
     return {
